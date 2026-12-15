@@ -1,10 +1,19 @@
 import type { ModuleState } from '../../module-sdk/src/browser.js';
 import { moduleSecretKey } from './module-secrets.js';
-import type { BotModule, Logger, ModuleConfigurationStore, Observation, CommandContext, ModuleJob, ModuleMessage, MessageSubscription, BotMentionSubscription } from '../../module-sdk/src/server.js';
+import type { BotModule, Logger, ModuleConfigurationStore, Observation, CommandContext, ModuleJob, ModuleMessage, MessageSubscription, BotMentionSubscription, ComponentSubscription, ModuleComponentInteraction, ModuleCard } from '../../module-sdk/src/server.js';
 import { commandAllowed, commandDefinitions } from './module-commands.js';
 import { validateRegistry } from './registry.js';
 
-/** All lifecycle operations and dispatch are serialized. A settings acknowledgement is a barrier. */
+/** Runtime-supplied message: sendCard posts a card namespaced to the given module. */
+export type HostMessage = ModuleMessage & { sendCard?(moduleId: string, card: ModuleCard): Promise<{ id: string }> };
+export type ComponentRoute = { status: 'unavailable' | 'denied' } | { status: 'accepted'; done: Promise<void> };
+const componentDrainMs = 10000;
+
+/**
+ * Lifecycle operations, observations, commands, messages and jobs are serialized; a settings acknowledgement is a barrier.
+ * Component interactions run outside that queue so Discord's 3-second acknowledgement is never starved; disable,
+ * failed startup and shutdown stop routing them first and wait (bounded) for in-flight handlers before module.stop.
+ */
 export class ModuleHost {
   private tail: Promise<void> = Promise.resolve();
   private handlers = new Map<string, (event: Observation) => Promise<void>>();
@@ -12,6 +21,8 @@ export class ModuleHost {
   private jobs = new Map<string, (job: ModuleJob) => Promise<string>>();
   private messages = new Map<string, { subscription: MessageSubscription; run: (message: ModuleMessage) => Promise<void> }>();
   private mentions = new Map<string, { subscription: BotMentionSubscription; run: (message: ModuleMessage) => Promise<void> }>();
+  private components = new Map<string, { subscription: ComponentSubscription; run: (interaction: ModuleComponentInteraction) => Promise<void> }>();
+  private inflight = new Map<string, Set<Promise<void>>>();
   private cleanup = new Map<string, Array<() => void | Promise<void>>>();
   private revisions = new Map<string, number>();
   private active = new Set<string>();
@@ -69,6 +80,10 @@ export class ModuleHost {
                   if (!module.manifest.requiredIntents.includes('GuildMessages') || !module.manifest.requiredIntents.includes('MessageContent')) throw new Error('Mention handlers require GuildMessages and MessageContent intents.');
                   if (this.mentions.has(id)) throw new Error('Register one bot mention handler per module.');
                   this.mentions.set(id, { subscription, run });
+                },
+                onComponent: (subscription, run) => {
+                  if (this.components.has(id)) throw new Error('Register one component handler per module.');
+                  this.components.set(id, { subscription, run });
                 },
                 secrets: { get: async name => {
                   if (!module.manifest.requiredSecrets?.includes(name)) throw new Error('Secret is not declared by this module.');
@@ -135,21 +150,43 @@ export class ModuleHost {
     return [...this.messages].some(([id, m]) => { try { return this.active.has(id) && m.subscription.channelIds().includes(channelId); } catch { this.logger.error(`${id}: channel subscription failed`); return false; } })
       || (mentionsBot && [...this.mentions.keys()].some(id => this.active.has(id)));
   }
-  message(message: ModuleMessage): Promise<void> {
-    if (message.guildId !== this.guildId || !message.channelId || message.content.length > 4000) return Promise.resolve();
+  message(input: HostMessage): Promise<void> {
+    if (input.guildId !== this.guildId || !input.channelId || input.content.length > 4000) return Promise.resolve();
+    const { sendCard, ...message } = input;
+    // Each module receives its own view so cards are always namespaced to the module that sends them.
+    const scoped = (id: string): ModuleMessage => sendCard ? { ...message, replyCard: async card => {
+      if (!this.active.has(id) || !this.components.has(id)) throw new Error('Register a component handler before sending cards.');
+      return sendCard(id, card);
+    } } : message;
     return this.enqueue(async () => {
       for (const [id, entry] of this.messages) {
         try {
           if (!this.active.has(id) || !entry.subscription.channelIds().includes(message.channelId!) || !commandAllowed(entry.subscription.access, message.access)) continue;
-          await entry.run(message);
+          await entry.run(scoped(id));
         } catch { this.failures++; this.logger.error(`${id}: message handler failed`); }
       }
       if (!message.mentionsBot) return;
       for (const [id, entry] of this.mentions) {
         if (!this.active.has(id) || !commandAllowed(entry.subscription.access, message.access)) continue;
-        try { await entry.run(message); } catch { this.failures++; this.logger.error(`${id}: message handler failed`); }
+        try { await entry.run(scoped(id)); } catch { this.failures++; this.logger.error(`${id}: message handler failed`); }
       }
     });
+  }
+  /** Synchronous routing decision; an accepted handler runs immediately, outside the serialized queue. */
+  component(moduleId: string, interaction: ModuleComponentInteraction): ComponentRoute {
+    const entry = this.components.get(moduleId);
+    if (interaction.guildId !== this.guildId || !entry || !this.active.has(moduleId)) return { status: 'unavailable' };
+    try { if (!entry.subscription.channelIds().includes(interaction.channelId)) return { status: 'unavailable' }; }
+    catch { this.logger.error(`${moduleId}: channel subscription failed`); return { status: 'unavailable' }; }
+    if (!commandAllowed(entry.subscription.access, interaction.access)) return { status: 'denied' };
+    let running = this.inflight.get(moduleId);
+    if (!running) { running = new Set(); this.inflight.set(moduleId, running); }
+    const tracked = running;
+    const done: Promise<void> = (async () => {
+      try { await entry.run(interaction); } catch { this.failures++; this.logger.error(`${moduleId}: component handler failed`); }
+    })().finally(() => { tracked.delete(done); });
+    tracked.add(done);
+    return { status: 'accepted', done };
   }
   job(moduleId: string, job: ModuleJob): Promise<string> {
     return this.enqueueValue(async () => {
@@ -161,7 +198,14 @@ export class ModuleHost {
   }
   private async dispose(module: BotModule, reason: string) {
     const id = module.manifest.id;
-    this.handlers.delete(id); this.messages.delete(id); this.mentions.delete(id);
+    this.handlers.delete(id); this.messages.delete(id); this.mentions.delete(id); this.components.delete(id);
+    const running = [...(this.inflight.get(id) ?? [])];
+    this.inflight.delete(id);
+    if (running.length) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.allSettled(running), new Promise(resolve => { timer = setTimeout(resolve, componentDrainMs); })]);
+      clearTimeout(timer);
+    }
     for (const key of this.jobs.keys()) if (key.startsWith(`${id}:`)) this.jobs.delete(key);
     for (const [name, command] of this.commands) if (command.owner === id) this.commands.delete(name);
     try { await module.stop(reason); } catch { this.logger.error(`${id}: stop failed`); } finally {
