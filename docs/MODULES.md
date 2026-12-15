@@ -90,6 +90,44 @@ Each module may register one `onMessage` handler and one `onBotMention` handler 
 
 The runtime sets optional `message.mentionsBot` only from literal `<@currentBotId>` or `<@!currentBotId>` text. Another identity, role/everyone mentions and reply-only inferred mentions do not qualify. Missing metadata is treated as false by the host. Ordinary traffic outside selected channels is filtered before membership lookup and adds no module-routing Discord or storage requests. Existing logging collection is independent. Messages over 4,000 characters are rejected; replies are limited to 2,000 characters and suppress all mention notifications, including reply pings. The runtime rechecks availability after membership lookup and before replying. No embed or arbitrary outbound-send capability is added.
 
+Message handlers also receive `message.roleIds` (the author's role IDs from the forced membership fetch, without `@everyone`) and `message.channelType` (Discord channel type; `0` is guild text).
+
+### Buttons and modals
+
+A module that registers `context.onComponent` can post cards with buttons and receive button presses and single-field modal submissions on them:
+
+```ts
+context.onComponent({ channelIds: () => settings.eventChannelIds, access: 'member' }, async interaction => {
+  // customId is module-local. Check it against your own state for interaction.messageId before acting.
+  if (interaction.kind === 'button' && interaction.customId.startsWith('edit:'))
+    return interaction.showModal({ id: interaction.customId, title: 'Edit details', label: 'Details', maxLength: 1000 });
+  await interaction.deferUpdate();
+  // Slow work is safe here. interaction.value holds the modal answer as untrusted text.
+  await interaction.update({ content: 'Saved.', buttons: [] });
+  await interaction.notice('Only you can see this.');
+});
+context.onMessage({ channelIds: () => settings.eventChannelIds, access: 'member' }, async message => {
+  await message.replyCard?.({ content: 'Event draft', buttons: [{ id: 'edit:42', label: 'Edit', style: 'secondary' }] });
+});
+```
+
+Each module gets one component handler and needs no extra intents. Button and modal IDs go out as `omo:<moduleId>:<localId>`. A local ID has 1–60 characters from `[A-Za-z0-9_:.-]` and must be unique within its card. Modules only ever see their own namespace. Card content must be 1–2,000 characters and is sent exactly as given: over-long text is rejected, not truncated. A card holds up to 25 buttons, five to a row, with labels of 1–80 characters. In `update`, leaving out `content` keeps the existing text, and `buttons: []` removes every control. Cards, updates and notices suppress all mentions, including reply pings. `replyCard` works only after `onComponent` is registered.
+
+The runtime accepts a component interaction only under all of these conditions:
+- It comes from the configured guild.
+- It arrives in a subscribed guild text channel.
+- It targets a card that the connected bot posted.
+
+Modal submissions must also come from a modal opened by a card button. DMs, other guilds, bots, webhooks and other authors are dropped. Stale, disabled or unknown namespaces, unsubscribed or non-text channels, and an unavailable bot all get an ephemeral "no longer available" reply. An access failure gets an ephemeral access notice. In every one of these cases the module handler is not called. Roles come from the interaction payload, which Discord sends current at interaction time. That means no membership request happens before the acknowledgement.
+
+Component handlers run outside the serialized module queue, so slow message, job or observation work cannot delay acknowledgements. Responses are handled as follows:
+- `showModal` works only on buttons and only as the first response.
+- If a handler has not responded within 2.5 seconds, the runtime calls `deferUpdate` for it.
+- A handler that returns without responding is also acknowledged.
+- `update` and `notice` keep working after a deferral, within Discord's 15-minute interaction token window.
+
+Disabling the module, failed startup and shutdown stop routing first. They then wait up to 10 seconds for in-flight handlers before `stop` and the tracked cleanup run. A failing handler logs only `<module>: component handler failed`.
+
 See [Discord intents](https://github.com/discord/discord-api-docs/blob/main/developers/events/gateway.mdx) and [application commands](https://github.com/discord/discord-api-docs/blob/main/developers/interactions/application-commands.mdx).
 
 ## Secrets and settings upgrades

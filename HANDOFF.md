@@ -2,6 +2,18 @@
 
 Updated 2026-10-11. OMOBot is a modular, self-hostable Discord bot by OMOWorlds, released under Apache 2.0. One deployment serves one configured guild. README is the public entry point; ROADMAP records unfinished work.
 
+## Module buttons, modals and role metadata (2026-12-15)
+
+Request GG-EVENTS-20261214-01 (Discord Staff Event Assistant). These additions are backwards compatible:
+- `ModuleMessage` gains optional `roleIds` (from the forced membership fetch, excluding @everyone), `channelType` and `replyCard`.
+- `BotModuleContext.onComponent({ channelIds, access }, handler)` delivers module-namespaced button presses and single-paragraph modal submissions on bot-authored cards in subscribed guild text channels.
+
+Wire IDs are `omo:<moduleId>:<localId>` with local IDs of up to 60 characters. Content is exact (1–2,000 characters, rejected rather than truncated). Every send suppresses mentions, including `repliedUser`.
+
+Component routing never touches the serialized host queue, storage or membership REST before acknowledgement. Roles come from the interaction payload. Unanswered handlers are auto-deferred at 2.5 s, and `update`/`notice` work after deferral. Stale, disabled, unknown and unsubscribed interactions get an ephemeral "no longer available" reply without reaching the module. DMs, other guilds, bots, webhooks and non-bot sources are dropped. Disable and shutdown stop routing and drain in-flight handlers (bounded at 10 s) before `stop`. Logs contain no content, values or error text.
+
+Handwritten `BotModuleContext` doubles need `onComponent`. The change involves no intents, storage, migrations, hooks or deployment. The tests in `tests/module-components.test.ts` drive the real routing helper and `ModuleHost` with synthetic interactions. Live Discord acceptance remains outstanding.
+
 ## Explicit bot mentions (2026-10-11)
 
 Request GG-EVENTS-20261011-05 adds `context.onBotMention({ access: 'member' | 'admin' }, handler)` independently of `onMessage`. Both require GuildMessages and MessageContent. The runtime derives optional `ModuleMessage.mentionsBot` from literal connected-bot mentions, never inferred reply mentions. Local interest and exclusions run before forced membership lookup. Ordinary unsubscribed traffic adds no module-routing Discord/storage work; logging collection remains independent. Both eligible handlers run once, channel first, with separate access checks and failure isolation.
