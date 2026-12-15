@@ -8,9 +8,11 @@ Events 0.6.0 adds a separate, default-off assistant for one staff text channel i
 
 The website owns parsing, conflict checks, writer reauthorization and publication. Only an eligible Confirm button for the displayed action and original writer can request publication. Edits replace the card, all replies suppress mentions, and transient retries preserve the original bytes and Discord source ID. Inconclusive decisions close the controls and request a website check. The bot retains a scoped ten-minute message claim and in-memory control bindings. Restart or reconfiguration invalidates those bindings. Never put credentials or proposal text in jobs, records or logs.
 
-The shipped base can serve staff day reads only. The OMOBot task implemented the missing role metadata, cards, button routing and modals in local commit `f9c99d7`. This is pending upstream review and merge. A local compatibility probe exercised the downstream module against those routers and Discord.js builders with synthetic interactions. Clarification, modal submission, revised preview, stale and revoked-role denial, concurrent Confirm and no-ping delivery passed. No framework code was copied into this change. After the reviewed upstream merge, use an update branch, replace the temporary structural types with SDK imports, regenerate registries and rerun checks.
+Integrated [OMOBot PR #10](https://github.com/OMOWorlds/omo-bot/pull/10) at `0a512d7` on an update branch. The merge preserved downstream startup and lease handling. Events now uses the SDK's role metadata, cards, button routing and modals directly. The registry sync required no changes. The assistant needs no further SDK changes.
 
-Baseline on gg-bot `6abd841` passed typecheck, lint, 156 unit tests, 98 integration tests and the production build. The assistant branch passed registry synchronization, typecheck, lint, 199 unit tests, 100 integration tests, production and fixture builds and 26 desktop/mobile browser cases. Both database providers exercised the real message router with synthetic Gateway and website input, encrypted credential lookup, replay across restart and disabled credentials. An additional type check against the proposed upstream SDK reported no Events diagnostics. No live website or Discord calls, deployment or event publication occurred. Staging acceptance requires the isolated website and staging bot. Keep production disabled until separately approved.
+Baseline on gg-bot `6abd841` passed typecheck, lint, 156 unit tests, 98 integration tests and the production build. The integrated branch passed `pnpm check` with 216 unit tests, 102 integration tests and a production build. All 26 desktop and mobile checks passed with `pnpm test:e2e`. One earlier run saw a completed setup job with a local profile still reporting unready. The setup suite passed in isolation and on the final full run.
+
+PostgreSQL and PocketBase fixtures exercise the real message and component routers with synthetic Discord and website inputs. They cover encrypted credentials, replay across restart, disabled credentials, clarification, a modal answer, exact revised text, role removal, stale controls, concurrent confirmation, private receipts and suppressed mentions. No live website or Discord calls, deployment or event publication occurred. The remaining checks require an isolated staging website and bot. Keep production disabled until separately approved.
 
 ## Worker lease renewal resilience (2026-10-19, pending review and rollout)
 
@@ -82,11 +84,12 @@ Read-only inspection on 2026-09-30 showed Railway dashboard **Online** and bot *
 
 ## Module buttons, modals and role metadata (2026-12-15)
 
-Request GG-EVENTS-20261214-01 (Discord Staff Event Assistant). These additions are backwards compatible:
+The staff event assistant uses two backwards-compatible additions from OMOBot.
+
 - `ModuleMessage` gains optional `roleIds` (from the forced membership fetch, excluding @everyone), `channelType` and `replyCard`.
 - `BotModuleContext.onComponent({ channelIds, access }, handler)` delivers module-namespaced button presses and single-paragraph modal submissions on bot-authored cards in subscribed guild text channels.
 
-Wire IDs are `omo:<moduleId>:<localId>` with local IDs of up to 60 characters. Content is exact (1–2,000 characters, rejected rather than truncated). Every send suppresses mentions, including `repliedUser`.
+Wire IDs are `omo:<moduleId>:<localId>` with local IDs of up to 60 characters. Cards preserve content exactly and reject lengths outside 1 to 2,000 characters. Every send suppresses mentions, including `repliedUser`.
 
 Component routing never touches the serialized host queue, storage or membership REST before acknowledgement. Roles come from the interaction payload. Unanswered handlers are auto-deferred at 2.5 s, and `update`/`notice` work after deferral. Stale, disabled, unknown and unsubscribed interactions get an ephemeral "no longer available" reply without reaching the module. DMs, other guilds, bots, webhooks and non-bot sources are dropped. Disable and shutdown stop routing and drain in-flight handlers (bounded at 10 s) before `stop`. Logs contain no content, values or error text.
 

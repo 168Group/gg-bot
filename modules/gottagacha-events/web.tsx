@@ -62,7 +62,7 @@ export default function EventsPage() {
             {assistant && <>
               <label>Writer role IDs<textarea rows={2} disabled={user.access !== 'owner'} required value={assistant.writerRoleIds.join(',')} onChange={event => edit({ assistant: { ...assistant, writerRoleIds: event.target.value.split(',') } })} placeholder="Separate Discord IDs with commas"/></label>
               {!valid && <Notice error>Enter distinct role IDs for this server. Leave out @everyone.</Notice>}
-              <p>Readers can ask “What events are on today?” Writers can start a request with <code>event: Create a public game night</code>. Only the original writer can confirm the current preview. Draft controls require the OMOBot component update.</p>
+              <p>Readers can ask “What events are on today?” Writers can start a request with <code>event: Create a public game night</code>. Only the original writer can confirm the current preview. Each review expires after ten minutes.</p>
               <small>Turn the assistant off to switch to fixture previews.</small>
             </>}
             {user.access !== 'owner' && <small>Only owners can change the staff channel and writer roles.</small>}

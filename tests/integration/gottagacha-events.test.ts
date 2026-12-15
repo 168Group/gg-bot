@@ -1,4 +1,5 @@
-import type { Message } from 'discord.js';
+import type { Interaction, Message, ModalBuilder } from 'discord.js';
+import { dispatchModuleComponent, type cardPayload } from '../../apps/bot/src/module-components.js';
 import { dispatchModuleMessage } from '../../apps/bot/src/module-messages.js';
 import { beforeAll, afterAll, describe, it, expect, vi } from 'vitest';
 import { localPocketBase } from '../../scripts/local-pocketbase.js';
@@ -242,6 +243,76 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       expect(error).not.toHaveBeenCalled();
       const stored = JSON.stringify(await data.list({ prefix: 'assistant-' }));
       for (const value of ['tomorrow', 'Sample', key, signing]) expect(stored).not.toContain(value);
+    } finally { await host.stop(); vi.unstubAllEnvs(); }
+  });
+  it('routes a fixture clarification through Discord buttons, modal submission and a single private confirmation', async () => {
+    const store = driver.scope(guild), vault = store.secrets(definition);
+    const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: 'postgres', DATABASE_URL: 'postgres://localhost/fixture',
+      DISCORD_GUILD_ID: guild, DASHBOARD_ORIGIN: 'http://localhost:3000', OWNER_USER_IDS: owner });
+    const actorId = '300000000000000001', botId = '300000000000000002', messageId = '300000000000000003';
+    const writer = '300000000000000004', requestId = '300000000000000005';
+    const first = 'bd3492de-bca1-4b67-8925-4ac29dd2454b', second = '3db2af1d-82aa-4529-999b-2aede1a78d9b';
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const text = 'Create a private booking tomorrow', preview = 'Private booking @everyone\n<@' + owner + '> at 6 pm';
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ kind: 'clarification', text: 'What time?', actionId: first, canConfirm: false, expiresAt }))
+      .mockResolvedValueOnce(Response.json({ kind: 'preview', text: preview, actionId: second, canConfirm: true, expiresAt }))
+      .mockResolvedValueOnce(Response.json({ kind: 'confirmed', text: 'Private receipt @here', eventId: crypto.randomUUID(), url: null }));
+    const error = vi.fn(), browse = vi.fn();
+    const host = new ModuleHost(guild, [createBot({ store, validateDestination: async () => {} }, browse, fetcher)], store, { info() {}, error });
+    const route = { config, host, botId, available: () => true };
+    const card = vi.fn<(payload: ReturnType<typeof cardPayload>) => Promise<{ id: string }>>().mockResolvedValue({ id: messageId });
+    const showModal = vi.fn<(modal: ModalBuilder) => Promise<void>>().mockResolvedValue(undefined);
+    const deferUpdate = vi.fn(), notice = vi.fn();
+    const scope = { guildId: guild, channelId: channel, channel: { type: 0 } }, user = { id: actorId, bot: false };
+    const act = (id: string, customId: string, value?: string, roles = [writer]) => dispatchModuleComponent({
+      ...scope, id, customId, user, member: { roles }, inGuild: () => true,
+      message: { id: messageId, author: { id: botId }, channelId: channel, webhookId: null },
+      isButton: () => value === undefined, isModalSubmit: () => value !== undefined, isFromMessage: () => true,
+      fields: { getTextInputValue: () => value }, deferUpdate, showModal, reply: notice, followUp: notice, editReply: card, update: card
+    } as unknown as Interaction, route);
+    const buttons = () => card.mock.calls.at(-1)![0].components[0]!.toJSON().components
+      .map(button => 'custom_id' in button ? button.custom_id : undefined);
+    vi.stubEnv('MODULE_SECRET_ENCRYPTION_KEY', 'd'.repeat(64));
+    try {
+      for (const [name, value] of Object.entries({ GG_ASSISTANT_ORIGIN: 'https://fixture.invalid',
+        GG_ASSISTANT_API_KEY: 'gg_test_' + 'f'.repeat(64), GG_EVENTS_SIGNING_SECRET: 'fixture-only-signing-key-32-characters' })) {
+        await vault.replace(name, (await vault.metadata(name)).revision, value);
+      }
+      const before = await store.getModule(moduleId);
+      await store.updateModule(moduleId, before.desiredRevision, owner, { enabled: true, settings: {
+        mode: 'disconnected', staffChannelIds: [], assistant: { guildId: guild, channelId: channel, writerRoleIds: [writer] }
+      } });
+      await host.sync();
+      const member = { id: actorId, guild: { id: guild }, roles: { cache: new Map([[writer, {}]]) } };
+      await dispatchModuleMessage({ ...scope, id: requestId, author: user, content: text, webhookId: null, reply: card,
+        guild: { id: guild, members: { fetch: async () => member } } } as unknown as Message, route);
+      await vi.waitFor(() => expect(card).toHaveBeenCalledOnce());
+      const prefix = 'omo:gottagacha-events:', answer = prefix + 'answer:' + first;
+      expect(buttons()).toEqual([answer, prefix + 'cancel:' + first]);
+      await act('400000000000000001', answer);
+      const modal = showModal.mock.calls[0]![0].toJSON();
+      expect(modal.components).toMatchObject([{ components: [{ max_length: 2000, required: true }] }]);
+      expect(deferUpdate).not.toHaveBeenCalled();
+      await act('400000000000000002', modal.custom_id, '6 pm');
+      const confirm = prefix + 'confirm:' + second;
+      expect(card.mock.calls[1]![0].content).toBe(preview);
+      expect(buttons()).toEqual([prefix + 'edit:' + second, confirm, prefix + 'cancel:' + second]);
+      await act('400000000000000003', answer);
+      await act('400000000000000004', confirm, undefined, []);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      await Promise.all([act('400000000000000005', confirm), act('400000000000000006', confirm)]);
+      const source = { guildId: guild, channelId: channel, actorId };
+      expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([
+        { ...source, op: 'message', requestId, text },
+        { ...source, op: 'message', requestId: '400000000000000002', actionId: first, text: '6 pm' },
+        { ...source, op: 'confirm', requestId: '400000000000000005', actionId: second }
+      ]);
+      expect(deferUpdate).toHaveBeenCalledTimes(2);
+      expect(notice).toHaveBeenCalledTimes(3);
+      expect(card.mock.calls[2]![0]).toMatchObject({ content: 'Private receipt @here', components: [] });
+      for (const [payload] of [...card.mock.calls, ...notice.mock.calls]) expect(payload.allowedMentions).toEqual({ parse: [], repliedUser: false });
+      expect(error).not.toHaveBeenCalled(); expect(browse).not.toHaveBeenCalled();
     } finally { await host.stop(); vi.unstubAllEnvs(); }
   });
 });

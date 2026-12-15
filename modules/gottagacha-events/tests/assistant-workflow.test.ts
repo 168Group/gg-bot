@@ -5,7 +5,7 @@ import type { ModulePackageServices } from '../../../packages/core/src/module-pa
 import { defaultLoggingSettings } from '../../logging/shared/settings.js';
 import { createBot } from '../bot.js';
 import { definition, settingsSchema } from '../definition.js';
-import type { Button, Component, StaffMessage, StaffRuntime } from '../assistant/discord.js';
+import type { BotModuleContext, ModuleButton, ModuleComponentInteraction, ModuleMessage } from '../../../packages/module-sdk/src/server.js';
 import { staffIntent } from '../assistant/intent.js';
 
 // Synthetic Discord and signed-route fixtures only.
@@ -24,7 +24,7 @@ const source = { guildId, channelId, actorId: userId };
 const secrets: Record<string, string> = { GG_ASSISTANT_ORIGIN: 'https://fixture.invalid',
   GG_ASSISTANT_API_KEY: 'gg_test_' + 'd'.repeat(64), GG_EVENTS_SIGNING_SECRET: 'fixture-only-secret-32-characters' };
 
-async function fixture(controls = true) {
+async function fixture() {
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(preview()));
   const response = (body: unknown, status = 200) => fetcher.mockResolvedValueOnce(Response.json(body, { status }));
   const sent = () => fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)));
@@ -39,25 +39,25 @@ async function fixture(controls = true) {
   const getModule = vi.fn(async (id: string) => id === 'logging' ? logging : state);
   const validateDestination = vi.fn(), logger = { info: vi.fn(), error: vi.fn() };
   const bot = createBot({ store: { getModule }, validateDestination } as unknown as ModulePackageServices, vi.fn(), fetcher);
-  let handle!: (e: Component) => Promise<void>, receive!: (m: StaffMessage) => Promise<void>;
+  let handle!: (e: ModuleComponentInteraction) => Promise<void>, receive!: (m: ModuleMessage) => Promise<void>;
   let channels!: () => string[];
-  const context: StaffRuntime = {
+  const context: BotModuleContext = {
     guildId, settings, revision: 3, logger, data: { put: async (key, value) => { await put(key, value); return { key, value, revision: 1, updatedAt: new Date().toISOString() }; }, get: vi.fn(), list: vi.fn(), delete: vi.fn() }, secrets: { get },
     onObservation: vi.fn(), secret: vi.fn(), jobs: { enqueue: vi.fn() }, onJob: vi.fn(), onCommand: vi.fn(), onBotMention: vi.fn(), track: vi.fn(),
     onMessage(sub, fn) { channels = sub.channelIds; receive = fn; },
-    onComponent: controls ? (_sub, fn) => { handle = fn; } : undefined
+    onComponent(_sub, fn) { handle = fn; }
   };
   await bot.start(context);
-  const reply = vi.fn(), replyCard = vi.fn<(input: { content: string; buttons: Button[] }) => Promise<{ id: string }>>().mockResolvedValue({ id: messageId });
-  const send = async (change: Partial<StaffMessage> = {}) => {
+  const reply = vi.fn(), replyCard = vi.fn<(input: { content: string; buttons: ModuleButton[] }) => Promise<{ id: string }>>().mockResolvedValue({ id: messageId });
+  const send = async (change: Partial<ModuleMessage> = {}) => {
     await receive({ ...member, access: null, options: {}, id: '444444444444444444', content: original, reply, replyCard, ...change });
     await setImmediate(); // module work deliberately runs outside the host message queue
   };
   let sequence = 555555555555555555n;
-  const event = (customId: string, change: Partial<Component> = {}) => ({
+  const event = (customId: string, change: Partial<ModuleComponentInteraction> = {}) => ({
     ...member, access: null, kind: 'button' as const, customId, id: String(sequence++), messageId, ...change,
-    showModal: vi.fn<Component['showModal']>().mockResolvedValue(undefined), deferUpdate: vi.fn().mockResolvedValue(undefined),
-    update: vi.fn<Component['update']>().mockResolvedValue(undefined), notice: vi.fn().mockResolvedValue(undefined)
+    showModal: vi.fn<ModuleComponentInteraction['showModal']>().mockResolvedValue(undefined), deferUpdate: vi.fn().mockResolvedValue(undefined),
+    update: vi.fn<ModuleComponentInteraction['update']>().mockResolvedValue(undefined), notice: vi.fn().mockResolvedValue(undefined)
   });
   return { fetcher, sent, get, response, event, handle, send, channels, validateDestination, reply, replyCard, bot, state, logging, logger, records };
 }
@@ -79,7 +79,20 @@ describe('staff assistant opt-in and reads', () => {
     for (const text of [original, 'Event: Create Smash night on Friday', 'Create a private booking']) expect(staffIntent(text)?.kind).toBe('draft');
     expect(staffIntent('<@111111111111111111> Events tomorrow?', true)?.text).toBe('Events tomorrow?');
     expect(staffIntent('<@111111111111111111> Events tomorrow?', false)).toBeNull();
+    for (const text of ['Create a private ticket tomorrow', 'event: add a support ticket', 'Create a public channel for Friday',
+      'WhoComing tournament: Are we meeting tomorrow?', 'Discuss WhoComing tournament: Create a public event']) expect(staffIntent(text)).toBeNull();
     for (const text of ['create a private chat', 'create a public channel', 'today', 'I will be at events tomorrow', 'Can I create a party?', 'create a ticket please', 'events tomorrow and my notes', 'event: whatever', 'Confirm', 'Cancel', 'edit: food', 'event: confirm']) expect(staffIntent(text)).toBeNull();
+  });
+  it('passes the exact staging tournament request and review only through the writer workflow', async () => {
+    const f = await fixture();
+    const content = 'WhoComing tournament: Create a public Sample Cup on May 1 2027, 6 to 9 pm, tabletop, capacity 2.';
+    const text = 'Create PUBLIC event\nWhoComing TEST tournament\nTitle: Sample Cup\nCapacity: 2';
+    await f.send({ content, roleIds: [] });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    f.response(preview({ text })); await f.send({ content });
+    expect(f.sent()).toEqual([{ op: 'message', ...source, requestId: '444444444444444444', text: content }]);
+    expect(f.replyCard.mock.calls[0]![0].content).toBe(text);
+    expect(String(f.fetcher.mock.calls[0]![0])).toBe('https://fixture.invalid/api/v1/discord/events');
   });
   it('sends no other channels, threads, DMs, other guilds or conversation, and makes no private credential lookup', async () => {
     const f = await fixture();
@@ -101,9 +114,10 @@ describe('staff assistant opt-in and reads', () => {
     expect(f.get.mock.calls.flat()).toEqual(Object.keys(secrets));
     expect([...f.records.values()]).toEqual([{ received: true }]);
   });
-  it('cannot start a draft without the SDK and never exposes an unexpected draft to a reader', async () => {
-    const f = await fixture(false);
-    await f.send(); expect(f.fetcher).not.toHaveBeenCalled();
+  it('cannot start a draft without a card reply or role metadata and never exposes an unexpected draft to a reader', async () => {
+    const f = await fixture();
+    await f.send({ replyCard: undefined }); await f.send({ roleIds: undefined });
+    expect(f.fetcher).not.toHaveBeenCalled();
     await f.send({ roleIds: [], content: 'Events tomorrow?' });
     expect(f.replyCard).not.toHaveBeenCalled(); expect(JSON.stringify(f.reply.mock.calls)).not.toContain('Smash');
   });

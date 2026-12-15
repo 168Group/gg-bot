@@ -1,6 +1,6 @@
 import { HttpError } from '../../../packages/core/src/access.js';
 import { discordId, type AssistantSettings } from '../definition.js';
-import type { Button, Component, StaffMessage, StaffRuntime } from './discord.js';
+import type { BotModuleContext, ModuleButton, ModuleComponentInteraction, ModuleMessage } from '../../../packages/module-sdk/src/server.js';
 import { staffIntent } from './intent.js';
 import { AssistantError, postCommand, type Command, type Review } from './transport.js';
 
@@ -10,12 +10,12 @@ const unavailable = 'The staff event assistant is unavailable. Ask an owner to c
 const uncertain = 'I couldn’t verify the result. Check the website with staff before proposing the event again.';
 const lifetime = 10 * 60_000;
 
-function source(event: StaffMessage | Component) {
+function source(event: ModuleMessage | ModuleComponentInteraction) {
   return { guildId: event.guildId, channelId: event.channelId!, actorId: event.userId, requestId: event.id };
 }
 
-function buttons(review: Review): Button[] {
-  const controls: Button[] = review.kind === 'clarification'
+function buttons(review: Review): ModuleButton[] {
+  const controls: ModuleButton[] = review.kind === 'clarification'
     ? [{ id: 'answer:' + review.actionId, label: 'Answer', style: 'primary' }]
     : [{ id: 'edit:' + review.actionId, label: 'Edit', style: 'primary' }];
   if (review.kind === 'preview' && review.canConfirm) controls.push({ id: 'confirm:' + review.actionId, label: 'Confirm', style: 'success' });
@@ -28,7 +28,7 @@ type Card = {
   actionId: string;
   actorId: string;
   expires: number;
-  controls: Button[];
+  controls: ModuleButton[];
   modal?: string;
   busy: boolean;
 };
@@ -45,16 +45,16 @@ export class StaffAssistant {
   private readonly controller = new AbortController();
   private readonly pending = new Set<Promise<void>>();
 
-  constructor(private readonly context: StaffRuntime, private readonly config: AssistantSettings,
+  constructor(private readonly context: BotModuleContext, private readonly config: AssistantSettings,
     private readonly channelSafe: () => Promise<boolean>, private readonly fetcher: typeof fetch = fetch) {}
 
-  private inScope(event: StaffMessage | Component) {
+  private inScope(event: ModuleMessage | ModuleComponentInteraction) {
     return !this.controller.signal.aborted && event.guildId === this.config.guildId && event.guildId === this.context.guildId
-      && event.channelId === this.config.channelId && (event.channelType === 0 || (event.channelType === undefined && !this.context.onComponent))
+      && event.channelId === this.config.channelId && event.channelType === 0
       && discordId.safeParse(event.id).success && discordId.safeParse(event.userId).success;
   }
 
-  private writer(event: StaffMessage | Component) {
+  private writer(event: ModuleMessage | ModuleComponentInteraction) {
     return this.config.writerRoleIds.some(role => role !== this.config.guildId && event.roleIds?.includes(role));
   }
 
@@ -84,7 +84,7 @@ export class StaffAssistant {
   }
 
   // Parsing can take 30 seconds. Release the shared worker queue while waiting and abort on disable.
-  receive(message: StaffMessage) {
+  receive(message: ModuleMessage) {
     const request = staffIntent(message.content, message.mentionsBot);
     if (!request || !this.inScope(message)) return;
     for (const [id, card] of this.cards) if (card.expires <= Date.now() && !card.busy) this.cards.delete(id);
@@ -96,9 +96,9 @@ export class StaffAssistant {
     this.pending.add(task);
   }
 
-  private async start(message: StaffMessage, request: NonNullable<ReturnType<typeof staffIntent>>) {
+  private async start(message: ModuleMessage, request: NonNullable<ReturnType<typeof staffIntent>>) {
     if (request.kind === 'draft') {
-      if (!this.context.onComponent || !message.replyCard || !message.roleIds) return message.reply(unavailable);
+      if (!message.replyCard || !message.roleIds) return message.reply(unavailable);
       if (!this.writer(message)) return message.reply('You need an event writer role to prepare a draft. You can still ask for today’s or tomorrow’s events.');
     }
     try {
@@ -123,7 +123,7 @@ export class StaffAssistant {
     }
   }
 
-  async interact(event: Component) {
+  async interact(event: ModuleComponentInteraction) {
     if (!this.inScope(event) || !this.writer(event)) return event.notice(denied);
     const card = this.cards.get(event.messageId);
     if (!card) return event.notice(stale);

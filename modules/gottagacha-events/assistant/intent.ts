@@ -3,6 +3,8 @@
 const dayQuestion = /^(?:(?:show(?: me)?|list|any|what(?:s| are| do we have)?|do we have) )?(?:(?:the |our |all |any )?(?:events?|schedule|calendar|happening|going on|on(?: (?:the |our )?(?:calendar|schedule))?)(?: do we have| are there| are happening| are on| at gg)? )?(?:for |on )?(?:today|tomorrow|\d{4}-\d{2}-\d{2})(?:s (?:events?|schedule|calendar))?$/;
 const create = /^(?:please\s+)?(?:create|add|schedule|plan)\s+(?:(?:a|an)\s+)?(?:event|booking|tournament)\b/i;
 const proposal = /^(?:please\s+)?(?:create|add|schedule|plan)\s+(?:(?:a|an)\s+)?(?:public|private)\s+.+/i;
+const otherRequest = /^(?:please\s+)?(?:create|add|schedule|plan)\s+(?:(?:a|an|the)\s+)?(?:(?:new|public|private|support|discord|text|voice|staff)\s+)*(?:tickets?|threads?|channels?|chats?|messages?|roles?|servers?)\b/i;
+const tournamentPrefix = 'WhoComing tournament:';
 const eventDetail = /\b(?:event|booking|tournament|night|party|session|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|\d{4}-\d\d-\d\d|\d{1,2}(:\d\d)?\s*[ap]m)\b/i;
 
 export function staffIntent(content: string, mentionsBot = false) {
@@ -15,7 +17,12 @@ export function staffIntent(content: string, mentionsBot = false) {
   if (dayQuestion.test(query) && (input !== text || /\b(?:events?|schedule|calendar|what|whats|happening|going on)\b/.test(query))) {
     return { kind: 'schedule' as const, text };
   }
-  if (create.test(text) || (proposal.test(text) && eventDetail.test(text)) || (input !== text && /^(?:create|add|schedule|plan)\s+\S/i.test(text))) {
+  // The staging pilot is an explicit proposal. GG needs the original prefix in the signed text.
+  const tournament = input.startsWith(tournamentPrefix);
+  const request = tournament ? input.slice(tournamentPrefix.length).trimStart() : text;
+  if (otherRequest.test(request)) return null;
+  const explicit = (input !== text || tournament) && /^(?:please\s+)?(?:create|add|schedule|plan)\s+\S/i.test(request);
+  if (explicit || create.test(request) || (proposal.test(request) && eventDetail.test(request))) {
     return { kind: 'draft' as const, text };
   }
   return null;

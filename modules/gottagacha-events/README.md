@@ -4,7 +4,7 @@ Downstream-only module for gg-bot. Created with `pnpm module:create gottagacha-e
 
 ## Staff event assistant (v1, off by default)
 
-The assistant is independent of the community feed. It needs the OMOBot component update for writer roles, cards and modals. The current base can reply to day questions in a validated staff channel. Without the update, it refuses to start proposals. The local fixture suite covers the full flow. Keep production access off pending upstream review, integration and staging acceptance.
+The assistant is independent of the community feed. OMOBot PR #10 supplies current role IDs, buttons and modals. The local fixture suite covers the full flow through the Discord routers. Keep production access off pending staging acceptance and rollout approval.
 
 ### Set up an isolated staging test
 
@@ -20,6 +20,7 @@ The assistant is independent of the community feed. It needs the OMOBot componen
 
 - Readers can ask `What events do we have today?`, `Events tomorrow?` or `Events on 2027-03-05`. The website selects the Detroit day and returns only its public schedule. The bot sends the messages in order.
 - Writers can ask `event: Create a public game night next Friday, 6 to 9 pm, tabletop`. A direct request such as `Create a private booking tomorrow at 6 pm` also works. Use the prefix and a creation verb for other wording. The assistant accepts a single leading bot mention. It ignores ordinary conversation, typed decisions, DMs, bots, webhooks and other channels. The community mention and slash-command paths still use only the cache.
+- For the optional staging tournament pilot, writers can prefix a creation request with `WhoComing tournament:`. Discord passes that prefix intact to GG. Review the **WhoComing TEST** label before confirming. Only the website handles registration.
 - **Answer** or **Edit** opens a form. Only the original writer can act on this card. Each answer sends the submitted text with the previous action and replaces the card with the website's exact new review. **Confirm** appears only on an eligible preview. A real click is required. **Cancel** closes the draft. Private receipts use only the supplied text. This module never constructs links, runs a model or writes to the calendar directly.
 
 The signed request uses the Discord message or interaction ID. It has a 16 KiB body limit, no redirects, a 30-second attempt deadline and at most one retry within 65 seconds. Retries sign identical bytes with a fresh timestamp. Short rate limits wait for Retry-After. Longer ones pause the actor locally. After an inconclusive decision the card closes. Check the website with staff before proposing anything again. Never retry a potentially successful confirmation as a new event.
@@ -28,7 +29,7 @@ A guild-scoped ten-minute claim records only that the incoming message ID was se
 
 ### Acceptance still required
 
-Run `pnpm exec vitest run --project unit modules/gottagacha-events/tests` for offline fixtures. Before any separately approved rollout, exercise the signed route with staging readers and writers. Check a public series spanning a Detroit clock change, busy space, role removal, double click, stale edit, cancellation and a private booking. Verify the public site, metadata, RSVP and calendar feeds contain no private details. Check service health and storage traffic under the expected load. Each accepted message adds a claim, two settings checks and three scoped lookups. Decisions and modal submissions repeat the checks and lookups.
+Run `pnpm exec vitest run --project unit modules/gottagacha-events/tests` for offline fixtures and `pnpm test:integration tests/integration/gottagacha-events.test.ts` for Discord routing with local PostgreSQL and PocketBase. Before any separately approved rollout, exercise the signed route with staging readers and writers. Check a public series spanning a Detroit clock change, busy space, role removal, double click, stale edit, cancellation and a private booking. Verify the public site, metadata, RSVP and calendar feeds contain no private details. Check service health and storage traffic under the expected load. Each accepted message adds a claim, two settings checks and three scoped lookups. Decisions and modal submissions repeat the checks and lookups.
 
 ## Ask Juunnii about community events
 

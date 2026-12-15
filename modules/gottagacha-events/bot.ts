@@ -1,7 +1,6 @@
-import type { BotModule } from '../../packages/module-sdk/src/server.js';
+import type { BotModule, BotModuleContext } from '../../packages/module-sdk/src/server.js';
 import type { ModulePackageServices } from '../../packages/core/src/module-package.js';
 import { canMutate } from '../../packages/core/src/access.js';
-import type { StaffRuntime } from './assistant/discord.js';
 import { staffIntent } from './assistant/intent.js';
 import { staffChannelExcluded } from './assistant/privacy.js';
 import { StaffAssistant } from './assistant/workflow.js';
@@ -17,7 +16,7 @@ import { formatLiveEvents, formatFixtureEvents, asksForEvents, EventReplyGate } 
 
 export function createBot(services: ModulePackageServices, reader: EventReader = fetchEvents, assistantFetch?: typeof fetch) {
   let settings = settingsSchema.parse(definition.defaultSettings), revision = 0;
-  let runtime: StaffRuntime | undefined, stopSchedule: (() => Promise<void>) | undefined;
+  let runtime: BotModuleContext | undefined, stopSchedule: (() => Promise<void>) | undefined;
   let assistant: StaffAssistant | undefined;
   const staffChannels = () => settings.assistant ? [settings.assistant.channelId] : [];
   const replyGate = new EventReplyGate();
@@ -42,7 +41,7 @@ export function createBot(services: ModulePackageServices, reader: EventReader =
   const requireFixtures = () => { if (settings.mode !== 'fixtures') throw new Error('Choose fixture mode first. The live API is not connected.'); };
   return {
     ...definition,
-    async start(context: StaffRuntime) {
+    async start(context: BotModuleContext) {
       runtime = context;
       await apply(context.settings, context.revision);
       context.onJob('refresh-fixtures', async job => {
@@ -93,7 +92,7 @@ export function createBot(services: ModulePackageServices, reader: EventReader =
         const draft = await context.data.get<Draft>(`draft:${id}`);
         return draft ? renderDraft(draft.value) : 'That draft is unavailable or expired. Drafts last 24 hours.';
       });
-      context.onComponent?.({ channelIds: staffChannels, access: 'member' }, async event => {
+      context.onComponent({ channelIds: staffChannels, access: 'member' }, async event => {
         if (assistant) await assistant.interact(event);
         else await event.notice('The staff event assistant is off.');
       });
