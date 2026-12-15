@@ -18,6 +18,7 @@ import { ActivityCollector } from '../../../modules/logging/bot/collect.js';
 import { PersistentMessageCache } from '../../../modules/logging/bot/message-cache.js';
 import type { LoggingSettings } from '../../../modules/logging/shared/settings.js';
 import { dispatchModuleMessage } from './module-messages.js';
+import { dispatchModuleComponent } from './module-components.js';
 
 export async function startBot(config: Config, token: string, startupWaitMs = 900000) {
   const db = openStorage(config), store = db.scope(config.DISCORD_GUILD_ID);
@@ -114,6 +115,11 @@ export async function startBot(config: Config, token: string, startupWaitMs = 90
   client.on(Events.ChannelUpdate, (oldChannel, channel) => { if ('guild' in channel && 'guild' in oldChannel) observe('channel.updated', channel, channelData(oldChannel), channelData(channel)); });
   client.on(Events.ChannelDelete, channel => { if ('guild' in channel) observe('channel.deleted', channel, channelData(channel), null); });
   client.on(Events.InteractionCreate, interaction => {
+    if (interaction.isButton() || interaction.isModalSubmit()) {
+      void dispatchModuleComponent(interaction, { config, host, botId: client.user?.id, available: () => !stopped && ready })
+        .catch(() => { console.error('Module component dispatch failed.'); });
+      return;
+    }
     if (!interaction.isChatInputCommand()) return;
     void (async () => {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });

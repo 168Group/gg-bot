@@ -80,6 +80,18 @@ For a separately authorized rollout, apply the new module-secret migration and m
 
 Read-only inspection on 2026-09-30 showed Railway dashboard **Online** and bot **Crashed** on logging PR #4 (`9fc28d34193a71b11dc76de54094cd5ce2142f5a`). The bot exhausted startup retries with `503 STORAGE_PROTOCOL: PocketBase returned an invalid storage response` during initialization; last visible error was 17:33 EDT. The dashboard settings page loaded and confirmed Juunnii. This is evidence of a failed worker, not successful live logging acceptance. Bot and dashboard run on Railway; storage is PocketBase on PocketHost. The separate base task handled recovery in its own downstream worktree. Its subsequent diagnosis identifies rate limiting as the leading explanation, not a confirmed historical 429. No production changes were made by this events foundation. The base task subsequently reported recovery PR #5 merged at `df430287`, with bot and dashboard readiness returning HTTP 200. That merged update is integrated in this feature branch; these deployment checks were reported by the base task, not repeated here. Sustained health and the two-module request budget still require verification.
 
+## Module buttons, modals and role metadata (2026-12-15)
+
+Request GG-EVENTS-20261214-01 (Discord Staff Event Assistant). These additions are backwards compatible:
+- `ModuleMessage` gains optional `roleIds` (from the forced membership fetch, excluding @everyone), `channelType` and `replyCard`.
+- `BotModuleContext.onComponent({ channelIds, access }, handler)` delivers module-namespaced button presses and single-paragraph modal submissions on bot-authored cards in subscribed guild text channels.
+
+Wire IDs are `omo:<moduleId>:<localId>` with local IDs of up to 60 characters. Content is exact (1–2,000 characters, rejected rather than truncated). Every send suppresses mentions, including `repliedUser`.
+
+Component routing never touches the serialized host queue, storage or membership REST before acknowledgement. Roles come from the interaction payload. Unanswered handlers are auto-deferred at 2.5 s, and `update`/`notice` work after deferral. Stale, disabled, unknown and unsubscribed interactions get an ephemeral "no longer available" reply without reaching the module. DMs, other guilds, bots, webhooks and non-bot sources are dropped. Disable and shutdown stop routing and drain in-flight handlers (bounded at 10 s) before `stop`. Logs contain no content, values or error text.
+
+Handwritten `BotModuleContext` doubles need `onComponent`. The change involves no intents, storage, migrations, hooks or deployment. The tests in `tests/module-components.test.ts` drive the real routing helper and `ModuleHost` with synthetic interactions. Live Discord acceptance remains outstanding.
+
 ## Explicit bot mentions (2026-10-11)
 
 Request GG-EVENTS-20261011-05 adds `context.onBotMention({ access: 'member' | 'admin' }, handler)` independently of `onMessage`. Both require GuildMessages and MessageContent. The runtime derives optional `ModuleMessage.mentionsBot` from literal connected-bot mentions, never inferred reply mentions. Local interest and exclusions run before forced membership lookup. Ordinary unsubscribed traffic adds no module-routing Discord/storage work; logging collection remains independent. Both eligible handlers run once, channel first, with separate access checks and failure isolation.
