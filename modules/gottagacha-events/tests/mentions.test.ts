@@ -31,7 +31,7 @@ async function setup(mode: 'api-readonly' | 'fixtures' = 'api-readonly') {
     nextRefreshAt: 0, window: eventWindow(now), events: [{ key: 'sample', id: 'sample', title: 'Synthetic game night', eventDate: '2030-05-10', startTime: '18:30:00', endTime: null, location: 'Sample venue', updatedAt: new Date(now).toISOString() }],
     publicOccurrenceCount: 1, truncated: false, message: '' } satisfies LiveSnapshot, 0);
   await data.put('fixture-snapshot', { source: 'fixture', refreshedAt: new Date().toISOString(), events: fixtureEvents }, 0);
-  let state: ModuleState = { moduleId: definition.manifest.id, settingsVersion: 2, enabled: true, appliedEnabled: false, settings: { mode, staffChannelIds: [staff] }, appliedSettings: {}, desiredRevision: 1, appliedRevision: 0, applyError: null };
+  let state: ModuleState = { moduleId: definition.manifest.id, settingsVersion: definition.manifest.settingsVersion, enabled: true, appliedEnabled: false, settings: { mode, staffChannelIds: [staff] }, appliedSettings: {}, desiredRevision: 1, appliedRevision: 0, applyError: null };
   const reader = vi.fn(), logger = { info: vi.fn(), error: vi.fn() };
   const host = new ModuleHost(guildId, [createBot({ validateDestination: vi.fn() } as unknown as ModulePackageServices, reader)], {
     async getModule() { return state; }, resources: () => ({ data, jobs: { enqueue: vi.fn(async () => 'queued') } }),

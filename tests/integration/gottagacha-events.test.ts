@@ -1,3 +1,5 @@
+import type { Message } from 'discord.js';
+import { dispatchModuleMessage } from '../../apps/bot/src/module-messages.js';
 import { beforeAll, afterAll, describe, it, expect, vi } from 'vitest';
 import { localPocketBase } from '../../scripts/local-pocketbase.js';
 import { localPostgres } from '../../scripts/local-postgres.js';
@@ -85,12 +87,13 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
   it('protects routes, rejects stale work and executes a fixture job through the real host', async () => {
     const store = driver.scope(guild);
     await store.replaceCatalog([{ id: channel, name: 'staff-events', type: 0, parentId: null, canSend: true }]);
-    let viewer = false;
-    const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: provider, ...(pg ? { DATABASE_URL: pg.url } : { POCKETBASE_URL: pb!.url, POCKETBASE_SERVICE_KEY: pb!.key }), DISCORD_GUILD_ID: guild, OWNER_USER_IDS: owner, DASHBOARD_VIEWER_ROLE_IDS: viewerRole, DASHBOARD_ORIGIN: 'http://localhost:3000' });
+    let viewer = false, admin = false;
+    const adminRole = '100000000000000006';
+    const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: provider, ...(pg ? { DATABASE_URL: pg.url } : { POCKETBASE_URL: pb!.url, POCKETBASE_SERVICE_KEY: pb!.key }), DISCORD_GUILD_ID: guild, OWNER_USER_IDS: owner, DASHBOARD_VIEWER_ROLE_IDS: viewerRole, DASHBOARD_ADMIN_ROLE_IDS: adminRole, DASHBOARD_ORIGIN: 'http://localhost:3000' });
     const { app } = await createServer({ config, db: driver, clientId: 'fixture', encryptionKey: 'c'.repeat(64), identity: {
       async exchange() { return { access_token: 'fixture', refresh_token: 'fixture', expires_at: Date.now() + 3600000 }; },
-      async identity() { return { id: viewer ? '100000000000000005' : owner, username: 'Fixture staff' }; },
-      async membership(tokens) { return { roles: viewer ? [viewerRole] : [], tokens }; }
+      async identity() { return { id: viewer || admin ? '100000000000000005' : owner, username: 'Fixture staff' }; },
+      async membership(tokens) { return { roles: admin ? [adminRole] : viewer ? [viewerRole] : [], tokens }; }
     } });
     const apiKey = `gg_test_${'b'.repeat(64)}`, date = eventWindow().startDate;
     const apiReader = vi.fn(async () => ({ events: [{ key: `public:${date}`, id: 'public', title: 'Synthetic public gathering', eventDate: date, startTime: '18:00:00', endTime: null, location: 'Warren', updatedAt: new Date().toISOString() }], publicOccurrenceCount: 1, truncated: false }));
@@ -111,7 +114,18 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       expect((await app.inject({ url: `${root}/refresh-fixtures`, method: 'POST', ...session, payload: { key: crypto.randomUUID() } })).statusCode).toBe(409);
       expect((await app.inject({ url: `${root}/settings`, method: 'PUT', ...session, headers: { origin: 'http://localhost:3000', 'x-csrf-token': 'forged' }, payload: { revision: 1, settings: { mode: 'fixtures', staffChannelIds: [] } } })).statusCode).toBe(403);
       expect((await app.inject({ url: `${root}/settings`, method: 'PUT', ...session, payload: { revision: 1, settings: { mode: 'fixtures', staffChannelIds: ['100000000000000099'] } } })).statusCode).toBe(400);
+      const revision = (await store.getModule(moduleId)).desiredRevision;
+      const assistant = { guildId: guild, channelId: channel, writerRoleIds: [viewerRole] };
+      const saveStaff = (auth: typeof session, scope = assistant) => app.inject({ url: `${root}/settings`, method: 'PUT', ...auth,
+        payload: { revision, settings: { mode: 'disconnected', staffChannelIds: [], assistant: scope } } });
+      admin = true;
+      expect((await saveStaff(await login())).statusCode).toBe(403);
+      admin = false;
+      expect((await saveStaff(session, { ...assistant, guildId: owner })).statusCode).toBe(400);
+      expect((await saveStaff(session, { ...assistant, channelId: owner })).statusCode).toBe(400);
+      expect((await saveStaff(session)).statusCode).toBe(200);
       const initial = await store.getModule(moduleId);
+      expect(initial.settings).toMatchObject({ assistant });
       await store.updateModule(moduleId, initial.desiredRevision, owner, { enabled: true, settings: { mode: 'fixtures', staffChannelIds: [channel] } });
       await host.sync();
       const key = crypto.randomUUID();
@@ -174,5 +188,60 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       expect((await app.inject({ url: `${root}/api-snapshot`, ...session })).json().data).toBeNull();
       expect((await app.inject({ url: `${root}/refresh-api`, method: 'POST', ...session, payload: { key: crypto.randomUUID() } })).statusCode).toBe(409);
     } finally { await host.stop(); await app.close(); vi.unstubAllEnvs(); }
+  });
+  it('routes only staff day requests from the Gateway with scoped credentials and durable replay protection', async () => {
+    const store = driver.scope(guild), data = store.resources(moduleId).data;
+    const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: 'postgres', DATABASE_URL: 'postgres://localhost/fixture',
+      DISCORD_GUILD_ID: guild, DASHBOARD_ORIGIN: 'http://localhost:3000', OWNER_USER_IDS: owner });
+    const settings = { mode: 'disconnected', staffChannelIds: [], assistant: { guildId: guild, channelId: channel, writerRoleIds: [viewerRole] } };
+    const key = 'gg_test_' + 'e'.repeat(64), signing = 'test-only-signing-key-32-characters';
+    vi.stubEnv('MODULE_SECRET_ENCRYPTION_KEY', 'd'.repeat(64));
+    const vault = store.secrets(definition);
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      kind: 'schedule', date: '2027-03-05', messages: ['Sample @everyone', 'Sample <@' + owner + '>']
+    }));
+    const validateDestination = vi.fn(), browse = vi.fn(), error = vi.fn();
+    const makeHost = () => new ModuleHost(guild, [createBot({ store, validateDestination }, browse, fetcher)], store, { info() {}, error });
+    let host = makeHost();
+    const reply = vi.fn(), id = '200000000000000001';
+    const member = { id: owner, guild: { id: guild }, roles: { cache: new Map() } };
+    const membership = vi.fn(async () => member);
+    const send = async (change = {}) => dispatchModuleMessage({
+      id, guildId: guild, guild: { id: guild, members: { fetch: membership } }, channelId: channel, channel: { type: 0 },
+      author: { id: owner, bot: false }, content: 'What events do we have tomorrow?', webhookId: null, reply, ...change
+    } as unknown as Message, { config, host, botId: '100000000000000003', available: () => true });
+    try {
+      await vault.replace('GG_ASSISTANT_ORIGIN', 0, 'https://fixture.invalid');
+      const current = await vault.replace('GG_ASSISTANT_API_KEY', 0, key);
+      await vault.replace('GG_EVENTS_SIGNING_SECRET', 0, signing);
+      const before = await store.getModule(moduleId);
+      await store.updateModule(moduleId, before.desiredRevision, owner, { enabled: true, settings });
+      await host.sync();
+      expect(validateDestination).toHaveBeenCalledWith(channel);
+      await send({ author: { id: owner, bot: true } }); await send({ webhookId: owner });
+      await send({ guildId: null, guild: null }); await send({ guildId: viewerRole }); await send({ channelId: '100000000000000011' });
+      expect(membership).not.toHaveBeenCalled();
+      await send({ content: 'We should talk about events tomorrow.' });
+      expect(fetcher).not.toHaveBeenCalled();
+      await send();
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(2));
+      expect(membership).toHaveBeenCalledWith({ user: owner, force: true });
+      const allowedMentions = { parse: [], repliedUser: false };
+      expect(reply.mock.calls.flat()).toEqual([{ content: 'Sample @everyone', allowedMentions }, { content: 'Sample <@' + owner + '>', allowedMentions }]);
+      const [target, init] = fetcher.mock.calls[0]!;
+      expect(String(target)).toBe('https://fixture.invalid/api/v1/discord/events');
+      expect(new Headers(init!.headers).get('Authorization')).toBe('Bearer ' + key);
+      expect(JSON.parse(String(init!.body))).toEqual({ op: 'message', guildId: guild, channelId: channel, actorId: owner, requestId: id, text: 'What events do we have tomorrow?' });
+      await host.stop(); host = makeHost(); await host.sync();
+      await send(); await host.stop();
+      expect(fetcher).toHaveBeenCalledOnce(); expect(reply).toHaveBeenCalledTimes(2);
+      await vault.disable('GG_ASSISTANT_API_KEY', current.revision);
+      host = makeHost(); await host.sync(); await send({ id: '200000000000000002' });
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(3));
+      expect(fetcher).toHaveBeenCalledOnce(); expect(browse).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      const stored = JSON.stringify(await data.list({ prefix: 'assistant-' }));
+      for (const value of ['tomorrow', 'Sample', key, signing]) expect(stored).not.toContain(value);
+    } finally { await host.stop(); vi.unstubAllEnvs(); }
   });
 });

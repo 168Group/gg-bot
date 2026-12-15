@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { staffChannelExcluded } from './assistant/privacy.js';
 import { z } from 'zod';
 import type { ProtectedModuleApi } from '../../apps/web/src/protected-api.js';
 import { canMutate, HttpError } from '../../packages/core/src/access.js';
@@ -8,8 +10,18 @@ const page = z.object({ cursor: z.string().max(160).optional() }).strict();
 export function registerApi(api: ProtectedModuleApi) {
   api.route('GET', '/settings', z.object({}).strict(), async (_, { store }) => store.getModule(id));
   api.route('PUT', '/settings', z.object({ revision: z.number().int().positive(), settings: settingsSchema }).strict(), async (input, { store, user }) => {
+    const { assistant, staffChannelIds } = input.settings;
+    if (user.access !== 'owner') {
+      const current = settingsSchema.parse((await store.getModule(id)).settings);
+      if (!isDeepStrictEqual(current.assistant, assistant)) throw new HttpError(403, 'FORBIDDEN', 'Only owners can configure the staff assistant.');
+    }
+    if (assistant && assistant.guildId !== store.guildId) throw new HttpError(400, 'INVALID_GUILD', 'Choose the connected staff server.');
     const channels = await store.catalog();
-    if (input.settings.staffChannelIds.some(channelId => !channels.some(channel => channel.id === channelId && channel.type === 0 && channel.canSend))) throw new HttpError(400, 'INVALID_CHANNEL', 'Choose an available text channel that the bot can access.');
+    const selected = assistant ? [assistant.channelId] : input.settings.mode === 'fixtures' ? staffChannelIds : [];
+    if (selected.some(channelId => !channels.some(channel => channel.id === channelId && channel.type === 0 && channel.canSend))) throw new HttpError(400, 'INVALID_CHANNEL', 'Choose an available text channel that the bot can access.');
+    if (assistant && !await staffChannelExcluded(store, assistant.channelId)) {
+      throw new HttpError(400, 'LOGGING_ACTIVE', 'Exclude the staff channel from message logging and wait for the change to apply first.');
+    }
     return store.updateModule(id, input.revision, user.userId, { settings: input.settings });
   });
   api.route('GET', '/snapshot', z.object({}).strict(), async (_, { store, data }) => {

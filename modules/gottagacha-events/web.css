@@ -18,3 +18,8 @@
 .gg-events dl { margin: 12px 0; }
 .gg-events dt { font-size: 12px; opacity: .7; }
 .gg-events dd { margin: 0 0 8px; }
+.gg-assistant { display: grid; gap: 14px; border-top: 1px solid var(--border); margin-top: 8px; padding-top: 22px; min-width: 0; }
+.gg-events .gg-assistant h3, .gg-assistant p { margin: 0; }
+.gg-assistant p { font-size: 14px; line-height: 1.6; }
+.gg-assistant label, .gg-assistant textarea { min-width: 0; width: 100%; }
+.gg-assistant textarea { resize: vertical; background: #11131e; border: 1px solid var(--border); color: inherit; border-radius: 10px; padding: 10px 12px; font: inherit; line-height: 1.5; }

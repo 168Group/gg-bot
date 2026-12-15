@@ -65,7 +65,7 @@ it('stops automatic work in fixture/disconnected/disabled modes and fences jobs 
   vi.useFakeTimers(); vi.setSystemTime(start);
   const { context, enqueue } = queue(), reader = vi.fn();
   const module = createBot({ validateDestination: vi.fn() } as unknown as ModulePackageServices, reader);
-  let state: ModuleState = { moduleId: module.manifest.id, settingsVersion: 2, enabled: true, appliedEnabled: false,
+  let state: ModuleState = { moduleId: module.manifest.id, settingsVersion: module.manifest.settingsVersion, enabled: true, appliedEnabled: false,
     settings: { mode: 'api-readonly', staffChannelIds: [] }, appliedSettings: {}, desiredRevision: 1, appliedRevision: 0, applyError: null };
   const unused = async (): Promise<never> => { throw new Error('No storage reads expected'); };
   const host = new ModuleHost('guild', [module], {

@@ -48,7 +48,7 @@ test('API browsing picks up automatic updates, lasts between hourly reads and hi
   page.on('request', request => { if (request.method() === 'GET' && request.url().includes('/api/')) reads.push(new URL(request.url()).pathname); });
   await page.route('**/api/workspace', async route => {
     const response = await route.fetch(), json = await response.json();
-    Object.assign(json.data.modules.find((module: { moduleId: string }) => module.moduleId === 'gottagacha-events'), { settingsVersion: 2, enabled: true, appliedEnabled: true, desiredRevision: 5, appliedRevision: 5, settings: { mode: 'api-readonly', staffChannelIds: [] }, appliedSettings: { mode: 'api-readonly', staffChannelIds: [] }, applyError: null });
+    Object.assign(json.data.modules.find((module: { moduleId: string }) => module.moduleId === 'gottagacha-events'), { settingsVersion: 3, enabled: true, appliedEnabled: true, desiredRevision: 5, appliedRevision: 5, settings: { mode: 'api-readonly', staffChannelIds: [] }, appliedSettings: { mode: 'api-readonly', staffChannelIds: [] }, applyError: null });
     await route.fulfill({ json });
   });
   await page.route('**/api/modules/gottagacha-events/api-snapshot', route => route.fulfill({ json: { data: snapshot } }));
@@ -86,9 +86,13 @@ test('an owner manages the events API key on its page without exposing it in set
   await page.goto('/auth/demo'); await page.goto('/modules/gottagacha-events');
   const mode = await page.getByLabel('Event source').inputValue();
   await page.getByRole('button', { name: 'Manage secrets', exact: true }).click();
+  const community = page.locator('[aria-label="GG_API_KEY secret"]');
+  for (const name of ['GG_ASSISTANT_ORIGIN', 'GG_ASSISTANT_API_KEY', 'GG_EVENTS_SIGNING_SECRET']) {
+    await expect(page.getByLabel('Replace ' + name)).toHaveAttribute('type', 'password');
+  }
   const input = page.getByLabel('Replace GG_API_KEY'), output = page.getByLabel('GG_API_KEY value');
   await expect(input).toHaveAttribute('type', 'password'); expect(reveals).toBe(0);
-  await input.fill(synthetic); await page.getByRole('button', { name: 'Save secret', exact: true }).click();
+  await input.fill(synthetic); await community.getByRole('button', { name: 'Save secret', exact: true }).click();
   await expect(page.getByText('Secret saved. The next job will read the new value.')).toBeVisible();
   await expect(input).toBeEmpty(); await expect(output).toHaveText('••••••••');
   await expect(page.getByLabel('Event source')).toHaveValue(mode);
@@ -102,8 +106,22 @@ test('an owner manages the events API key on its page without exposing it in set
   await expect(output).toHaveText('••••••••'); expect(reveals).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= (visualViewport?.width ?? innerWidth) + 1)).toBe(true);
   await page.screenshot({ path: `test-results/gg-events-secret-${test.info().project.name}.png`, fullPage: true });
-  await page.getByRole('button', { name: 'Delete and disable', exact: true }).click();
+  await community.getByRole('button', { name: 'Delete and disable', exact: true }).click();
   await expect(page.getByText('Secret disabled. An environment value will not be used.')).toBeVisible();
-  await page.getByRole('button', { name: 'Use environment', exact: true }).click();
-  await expect(page.getByText('Bot environment · availability unknown')).toBeVisible();
+  await community.getByRole('button', { name: 'Use environment', exact: true }).click();
+  await expect(community.getByText('Bot environment · availability unknown')).toBeVisible();
+});
+test('staff assistant is opt-in, validates role IDs and rejects a logged channel', async ({ page }) => {
+  await page.goto('/auth/demo'); await page.goto('/modules/gottagacha-events');
+  const channel = page.getByLabel('Staff command channel');
+  await expect(channel).toBeEnabled(); await expect(channel).toHaveValue('');
+  await channel.selectOption('100000000000000011');
+  const writer = page.getByLabel('Writer role IDs'), save = page.getByRole('button', { name: 'Save event settings' });
+  await expect(save).toBeDisabled(); await writer.fill('bad'); await expect(save).toBeDisabled();
+  await writer.fill('100000000000000015, 100000000000000016');
+  await expect(save).toBeEnabled(); await save.click();
+  await expect(page.getByText(/Exclude the staff channel from message logging/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= (visualViewport?.width ?? innerWidth) + 1)).toBe(true);
+  await page.screenshot({ path: `test-results/gg-assistant-${test.info().project.name}.png`, fullPage: true });
+  await page.reload(); await expect(channel).toHaveValue('');
 });

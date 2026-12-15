@@ -1,6 +1,6 @@
 # Remaining implementation and deployment
 
-Updated 2026-10-13. Unchecked requirements are unfinished work. The verified first slice is described in [HANDOFF.md](HANDOFF.md).
+Updated 2026-12-15. Unchecked requirements are unfinished work. The verified first slice is described in [HANDOFF.md](HANDOFF.md).
 
 ## Setup follow-through
 
@@ -80,13 +80,15 @@ Updated 2026-10-13. Unchecked requirements are unfinished work. The verified fir
 ## GottaGacha events (downstream)
 
 - [x] Establish gg-bot identity, upstream boundaries, scaffolded module and fixture-only foundation. Scoped refresh jobs, preview dedupe, upcoming browsing and safe staff drafts use existing SDK capabilities. See modules/gottagacha-events/README.md.
-- [x] Establish the read contract from the supplied events API guide: fixed v1 GET, bearer read scope, private bookings included, venue-local times, recurrence expansion and occurrence identity, pre-expansion limit semantics and cancellation absence. Public OpenAPI omits privacy fields; require them explicitly. Test keys share the live database. Member API/RSVP integration is deferred; uncertain-create reconciliation remains unresolved.
+- [x] Establish the read contract from the supplied events API guide: fixed v1 GET, bearer read scope, private bookings included, venue-local times, recurrence expansion and occurrence identity, pre-expansion limit semantics and cancellation absence. Public OpenAPI omits privacy fields; require them explicitly. Test keys share the live database. Member API/RSVP integration is deferred. Direct creation remains unsupported.
 - [x] Implement the initial manual API read-only release through scoped jobs and declared bot secrets, with strict privacy validation, seven-day window, bounded bytes/occurrences, body deadlines, read retries, persisted cooldown and a five-minute public cache. This first release had no automatic polling or live sends. Local adapter/host/provider/browser verification is recorded in docs/VERIFICATION.md; credentialed API acceptance remains outstanding.
 - [x] Add hourly automatic refresh through the existing scoped jobs, restart deduplication and lifecycle cleanup. Retain manual refresh, show retrieval time, extend cache visibility to 75 minutes, filter prior venue dates and check the open dashboard cache every five minutes. Rollout remains separate from local implementation.
 - [x] Integrate merged OMOBot encrypted module-secret management: owner-only save/replace, masked status, explicit timed Show/Hide and deletion with disabled environment fallback. Events resolve the current key per job; the direct events-page control reuses the generic panel. Storage migration, matching hooks/capability and shared bot/web encryption key remain deployment prerequisites.
 - [ ] Integrate reviewed, merged upstream scoped announcement delivery/reconciliation. Current SDK cannot send arbitrary module announcements; a substantive request is outstanding with the base task and tracked locally. Current previews never send and their seven-day dedupe is not a production delivery ledger.
 - [ ] Add Discord-native RSVP later, using verified Discord member identity and scoped occurrence records. This is deferred and does not block event browsing or announcement work. No GottaGacha member/RSVP API integration is planned now; revisit its contract only if cross-system synchronization is requested.
-- [ ] Expand labeled text drafts into the agreed plain-language parser after field semantics are known. Require exact revision review, expiring explicit confirmation, fresh staff authorization and idempotent create reconciliation before any write. Current drafts are review-only and expire after 24 hours.
+- [x] Implement the signed staff assistant adapter and opt-in channel/role settings. Local tests cover the website signature vector, day schedules, writer-only clarification and edits, role loss, stale and blocked reviews, cancellation, public and private receipts, duplicate clicks and uncertain retries. Labeled 24-hour fixture drafts remain review-only.
+- [ ] Integrate the reviewed OMOBot component release after upstream merge. The local compatibility probe passed against `f9c99d7`. Replace temporary SDK types and verify module lifecycle, exact no-ping edits, role metadata and modal acknowledgements again.
+- [ ] Exercise the signed route in a dedicated staging guild with staging data and independent credentials. Verify writer roles and reader denial, public recurrence across a Detroit clock change, role removal, stale edits, double clicks, lost responses and private booking isolation across listings, metadata, RSVP and ICS. Measure additional storage traffic and confirm channel logging exclusions.
 - [ ] Perform separately authorized live API/Discord acceptance and deployment after all contract and delivery gates pass.
 
 ## Current deployment incident

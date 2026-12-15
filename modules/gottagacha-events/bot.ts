@@ -1,5 +1,10 @@
-import type { BotModule, BotModuleContext } from '../../packages/module-sdk/src/server.js';
+import type { BotModule } from '../../packages/module-sdk/src/server.js';
 import type { ModulePackageServices } from '../../packages/core/src/module-package.js';
+import { canMutate } from '../../packages/core/src/access.js';
+import type { StaffRuntime } from './assistant/discord.js';
+import { staffIntent } from './assistant/intent.js';
+import { staffChannelExcluded } from './assistant/privacy.js';
+import { StaffAssistant } from './assistant/workflow.js';
 import { API_KEY_PATTERN, EventReadError, fetchEvents } from './client.js';
 import { refreshLive, type EventReader } from './live-service.js';
 import { liveView, type LiveSnapshot } from './live-model.js';
@@ -10,13 +15,26 @@ import { renderDraft, saveDraft, type Draft } from './drafts.js';
 import { scheduleHourlyRefresh } from './schedule.js';
 import { formatLiveEvents, formatFixtureEvents, asksForEvents, EventReplyGate } from './replies.js';
 
-export function createBot(services: ModulePackageServices, reader: EventReader = fetchEvents): BotModule {
+export function createBot(services: ModulePackageServices, reader: EventReader = fetchEvents, assistantFetch?: typeof fetch) {
   let settings = settingsSchema.parse(definition.defaultSettings), revision = 0;
-  let runtime: BotModuleContext | undefined, stopSchedule: (() => Promise<void>) | undefined;
+  let runtime: StaffRuntime | undefined, stopSchedule: (() => Promise<void>) | undefined;
+  let assistant: StaffAssistant | undefined;
+  const staffChannels = () => settings.assistant ? [settings.assistant.channelId] : [];
   const replyGate = new EventReplyGate();
   const apply = async (input: unknown, nextRevision: number) => {
     const next = settingsSchema.parse(input);
     if (next.mode === 'fixtures') for (const channelId of next.staffChannelIds) await services.validateDestination(channelId);
+    const staff = next.assistant;
+    if (staff) {
+      if (staff.guildId !== runtime?.guildId) throw new Error('The staff assistant must use the connected server.');
+      await services.validateDestination(staff.channelId);
+    }
+    await assistant?.stop();
+    assistant = staff && runtime ? new StaffAssistant(runtime, staff, async () => {
+      const state = await services.store.getModule(definition.manifest.id);
+      return state.enabled && state.appliedEnabled && !state.applyError && state.desiredRevision === nextRevision
+        && state.appliedRevision === nextRevision && staffChannelExcluded(services.store, staff.channelId);
+    }, assistantFetch) : undefined;
     await stopSchedule?.(); stopSchedule = undefined;
     settings = next; revision = nextRevision; replyGate.clear();
     if (runtime && settings.mode === 'api-readonly') stopSchedule = await scheduleHourlyRefresh(runtime, revision);
@@ -24,7 +42,8 @@ export function createBot(services: ModulePackageServices, reader: EventReader =
   const requireFixtures = () => { if (settings.mode !== 'fixtures') throw new Error('Choose fixture mode first. The live API is not connected.'); };
   return {
     ...definition,
-    async start(context: BotModuleContext) {
+    async start(context: StaffRuntime) {
+      runtime = context;
       await apply(context.settings, context.revision);
       context.onJob('refresh-fixtures', async job => {
         requireFixtures();
@@ -63,6 +82,7 @@ export function createBot(services: ModulePackageServices, reader: EventReader =
       };
       context.onCommand('events upcoming', upcomingReply);
       context.onBotMention({ access: 'member' }, async message => {
+        if (settings.assistant?.channelId === message.channelId && staffIntent(message.content, message.mentionsBot)) return;
         if (settings.mode === 'disconnected' || !asksForEvents(message.content) || !replyGate.allow(message)) return;
         await message.reply(await upcomingReply());
       });
@@ -73,16 +93,27 @@ export function createBot(services: ModulePackageServices, reader: EventReader =
         const draft = await context.data.get<Draft>(`draft:${id}`);
         return draft ? renderDraft(draft.value) : 'That draft is unavailable or expired. Drafts last 24 hours.';
       });
-      context.onMessage({ channelIds: () => settings.mode === 'fixtures' ? settings.staffChannelIds : [], access: 'admin' }, async message => {
-        if (!message.channelId || !/^event:\s*/i.test(message.content)) return;
+      context.onComponent?.({ channelIds: staffChannels, access: 'member' }, async event => {
+        if (assistant) await assistant.interact(event);
+        else await event.notice('The staff event assistant is off.');
+      });
+      context.onMessage({ channelIds: () => settings.mode === 'fixtures' ? settings.staffChannelIds : staffChannels(),
+        get access(): 'admin' | 'member' { return settings.mode === 'fixtures' ? 'admin' : 'member'; }
+      }, async message => {
+        if (assistant) return assistant.receive(message);
+        // The shared subscription now accepts schedule readers. Keep fixture drafts admin-only.
+        if (settings.mode !== 'fixtures' || !message.access || !canMutate(message.access) || !message.channelId || !/^event:\s*/i.test(message.content)) return;
         const draft = await saveDraft(context.data, { ...message, channelId: message.channelId });
         await message.reply(renderDraft(draft));
       });
-      runtime = context;
-      context.track(async () => { await stopSchedule?.(); });
-      if (settings.mode === 'api-readonly') stopSchedule = await scheduleHourlyRefresh(context, revision);
+      context.track(async () => { await assistant?.stop(); await stopSchedule?.(); });
     },
     applySettings: apply,
-    async stop() { replyGate.clear(); await stopSchedule?.(); stopSchedule = undefined; runtime = undefined; settings = settingsSchema.parse(definition.defaultSettings); revision = 0; }
-  };
+    async stop() {
+      replyGate.clear();
+      await assistant?.stop(); assistant = undefined;
+      await stopSchedule?.(); stopSchedule = undefined;
+      runtime = undefined; settings = settingsSchema.parse(definition.defaultSettings); revision = 0;
+    }
+  } satisfies BotModule;
 }
