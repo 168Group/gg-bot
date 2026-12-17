@@ -19,6 +19,9 @@ import { PersistentMessageCache } from '../../../modules/logging/bot/message-cac
 import type { LoggingSettings } from '../../../modules/logging/shared/settings.js';
 import { dispatchModuleMessage } from './module-messages.js';
 import { dispatchModuleComponent } from './module-components.js';
+import { definition as eventsDefinition } from '../../../modules/gottagacha-events/definition.js';
+import { requestWakeScope, TicketWake } from '../../../modules/gottagacha-events/tickets/gateway.js';
+import { ticketSender } from '../../../modules/gottagacha-events/tickets/transport.js';
 
 export async function startBot(config: Config, token: string, startupWaitMs = 900000) {
   const db = openStorage(config), store = db.scope(config.DISCORD_GUILD_ID);
@@ -26,8 +29,12 @@ export async function startBot(config: Config, token: string, startupWaitMs = 90
   const pocketHost = config.STORAGE_PROVIDER === 'pocketbase' && new URL(config.POCKETBASE_URL!).hostname.endsWith('.pockethost.io');
   const pollMs = pocketHost ? pocketHostPollMs : 2000;
   // Installed packages declare their intent union; changes require a reconnect.
-  const client = new Client({ intents: requiredIntents(installedDefinitions(config.NODE_ENV === 'production')),
+  const scope = requestWakeScope(store.guildId);
+  const intents = requiredIntents(installedDefinitions(config.NODE_ENV === 'production'));
+  if (scope) intents.push(...scope.intents);
+  const client = new Client({ intents,
     makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 0 }), rest: { timeout: 15000, retries: 2 } });
+  const wake = scope && new TicketWake(scope, client, ticketSender(store.secrets(eventsDefinition)), console.warn);
   const transport = discordTransport(client, store.guildId), repository = new LoggingRepository(store);
   const modules = botRegistry(repository, transport.validate, config.NODE_ENV === 'production');
   // Storage can be briefly away at startup (a host restart, a hibernated instance) and a redeploy overlaps the
@@ -83,11 +90,12 @@ export async function startBot(config: Config, token: string, startupWaitMs = 90
   client.on(Events.Raw, packet => {
     // Resumed sessions replay messages before ShardResume. Keep the baseline and consume that replay.
     if (stopped || !initialized) return;
+    if (lease === 'held') wake?.handle(packet, client.user?.id);
     try { activity.handle(packet, `${generation}:gateway:${packet.s ?? ++sequence}`); }
     catch { dropped++; }
   });
   const lost = (loss?: LeaseLoss) => {
-    ready = false; lease = 'lost'; activity.clear(); client.destroy(); stopped = true; health.close(); process.exitCode = 1;
+    ready = false; lease = 'lost'; wake?.stop(); activity.clear(); client.destroy(); stopped = true; health.close(); process.exitCode = 1;
     console.error(`Worker ownership lost (${loss?.reason ?? 'unknown'}). Shutting down the bot.`);
     void (async () => {
       await activeTick.catch(() => {}); await host.stop();
@@ -142,7 +150,8 @@ export async function startBot(config: Config, token: string, startupWaitMs = 90
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cycle = new WorkerCycle(store, host, modules, {
     health: () => ({ ready, status: ready ? host.failures || dropped || missingMemberBaselines ? 'degraded' : 'online' : 'offline',
-      details: { gateway: ready, persistenceFailures: host.failures, capabilities: ['channels', 'message-edits-deletions', 'member-nicknames-roles', 'voice-joins-leaves'] } }),
+      details: { gateway: ready, ...(wake && { requestWake: ready && wake.active(client.user?.id) }),
+        persistenceFailures: host.failures, capabilities: ['channels', 'message-edits-deletions', 'member-nicknames-roles', 'voice-joins-leaves'] } }),
     messageCache, afterSync: () => activity.syncPolicy(), catalog, deliver: limit => worker.drain(limit), loggingCleanup: () => repository.cleanup(),
     async report() {
       if (host.failures > reportedFailures) { await store.incident('Observation processing failed; these observations may not have been committed.', host.failures - reportedFailures); reportedFailures = host.failures; }
@@ -173,9 +182,9 @@ export async function startBot(config: Config, token: string, startupWaitMs = 90
     })().catch(() => { console.error('Bot initialization failed. Check guild access and database.'); });
   });
   try { await client.login(token); activeTick = tick(); }
-  catch { health.close(); await release(); await db.close(); client.destroy(); throw new Error('Discord login failed. Check the bot token and configured intents.'); }
+  catch { wake?.stop(); health.close(); await release(); await db.close(); client.destroy(); throw new Error('Discord login failed. Check the bot token and configured intents.'); }
   return async () => {
-    stopped = true; if (timer) clearTimeout(timer); client.destroy(); health.close(); await activeTick;
+    stopped = true; wake?.stop(); if (timer) clearTimeout(timer); client.destroy(); health.close(); await activeTick;
     try {
       // A clean shutdown saves the remaining bounded batches before releasing worker ownership.
       for (let batch = messageCache.prepare(); batch; batch = messageCache.prepare()) {

@@ -2,6 +2,14 @@
 
 Downstream-only module for gg-bot. Created with `pnpm module:create gottagacha-events`. Default mode is disconnected and runtime enablement is off. Sources are explicitly selected fixture previews or documented API read-only browsing. Enabled API mode queues an initial refresh and refreshes hourly without an open dashboard. Community browsing only reads the cache. Fixtures never fetch the API. The separately configured staff assistant can operate with community browsing off.
 
+## Staff forum notifications
+
+The GG Staff worker can wake the website when a human posts in an approved request thread or adds or removes ✅, ❌ or 🗑️. The website reads the thread, verifies roles, processes decisions and sends replies. Its one-minute scheduled job remains the fallback. The worker sends only the operation and the guild, forum and thread IDs. It never fetches a ticket message or posts a response through this listener.
+
+Opt in on the staff worker only by setting `GG_STAFF_REQUEST_WAKE` to `<application-id>:<guild-id>:<forum-id>` and restarting. The worker verifies the configured and connected identities, requests the reaction intent only for the matching binding, and resolves uncached threads and unknown reactors through Discord. The forum must be a GuildForum and the thread must be its public child. The listener uses the three scoped assistant credentials below and requires GG's canonical website origin. Keep scheduling, community browsing and logging off unless independently authorized. Exclude the parent forum before enabling message logging.
+
+Overlapping activity gets one trailing notification per thread. A wake has up to three signed attempts with a 25-second timeout each. Busy responses wait one second. Rate limits apply across threads. On failure, scheduled processing still runs. The worker heartbeat's `requestWake` flag describes listener readiness only. Verify connectivity with the website's unmapped fixture ID. Remove the binding and restart to return to scheduled processing alone.
+
 ## Staff event assistant (v1, off by default)
 
 The assistant is independent of the community feed. OMOBot PR #10 supplies current role IDs, buttons and modals. The local fixture suite covers the full flow through the Discord routers. Keep production access off pending staging acceptance and rollout approval.

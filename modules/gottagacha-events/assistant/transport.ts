@@ -34,7 +34,7 @@ export class AssistantError extends Error {
 const unavailable = () => new AssistantError('unavailable');
 const uncertain = () => new AssistantError('uncertain');
 
-async function credentials(secrets: BotModuleContext['secrets']) {
+export async function assistantCredentials(secrets: BotModuleContext['secrets']) {
   try {
     const [origin, key, signing] = await Promise.all([
       secrets.get('GG_ASSISTANT_ORIGIN'), secrets.get('GG_ASSISTANT_API_KEY'), secrets.get('GG_EVENTS_SIGNING_SECRET')
@@ -42,12 +42,18 @@ async function credentials(secrets: BotModuleContext['secrets']) {
     const url = new URL(origin);
     if (url.protocol !== 'https:' || origin.replace(/\/$/, '') !== url.origin || !API_KEY_PATTERN.test(key)
       || signing.length < 32 || signing === key) throw unavailable();
-    return { endpoint: new URL('/api/v1/discord/events', url), key, signing };
+    return { origin: url.origin, key, signing };
   } catch { throw unavailable(); }
 }
 
-async function json(response: Response): Promise<unknown> {
-  const limit = 128 * 1024;
+export function signedHeaders({ key, signing }: { key: string; signing: string }, body: Buffer) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', signing).update(`v1.${timestamp}.`).update(body).digest('hex');
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`,
+    'X-GG-Timestamp': timestamp, 'X-GG-Signature': signature };
+}
+
+export async function readJson(response: Response, limit = 128 * 1024): Promise<unknown> {
   if (!response.body || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')
     || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
@@ -70,7 +76,7 @@ async function json(response: Response): Promise<unknown> {
 async function decode(response: Response, command: Command): Promise<AssistantResponse> {
   if (response.status === 400) {
     const error = z.object({ error: z.object({ code: z.string(), message: content }) })
-      .safeParse(await json(response).catch(() => null));
+      .safeParse(await readJson(response).catch(() => null));
     throw new AssistantError('invalid', error.data?.error.message);
   }
   if (response.status !== 200) {
@@ -85,7 +91,7 @@ async function decode(response: Response, command: Command): Promise<AssistantRe
     if (response.status >= 500 || response.status === 408) throw uncertain();
     throw unavailable(); // Includes all redirects. Never send the bearer token to a Location.
   }
-  const result = responseSchema.safeParse(await json(response));
+  const result = responseSchema.safeParse(await readJson(response));
   if (!result.success) throw uncertain();
   const value = result.data;
   switch (command.op) {
@@ -110,20 +116,18 @@ export async function postCommand(secrets: BotModuleContext['secrets'], input: C
   if (!parsed.success) throw new AssistantError('invalid');
   const body = Buffer.from(JSON.stringify(parsed.data), 'utf8');
   if (body.length > 16 * 1024) throw new AssistantError('invalid');
-  const { endpoint, key, signing } = await credentials(secrets);
+  const credentials = await assistantCredentials(secrets);
+  const endpoint = new URL('/api/v1/discord/events', credentials.origin);
   const overall = AbortSignal.timeout(65_000);
   const lifetime = options.signal ? AbortSignal.any([overall, options.signal]) : overall;
   let ambiguous = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (lifetime.aborted) throw uncertain();
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(options.timeoutMs ?? 30_000)]);
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const signature = createHmac('sha256', signing).update(`v1.${timestamp}.`).update(body).digest('hex');
     try {
       const response = await (options.fetcher ?? fetch)(endpoint, {
         method: 'POST', body, signal, redirect: 'manual',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`,
-          'X-GG-Timestamp': timestamp, 'X-GG-Signature': signature }
+        headers: signedHeaders(credentials, body)
       });
       return await decode(response, parsed.data);
     } catch (error) {
