@@ -190,7 +190,7 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       expect((await app.inject({ url: `${root}/refresh-api`, method: 'POST', ...session, payload: { key: crypto.randomUUID() } })).statusCode).toBe(409);
     } finally { await host.stop(); await app.close(); vi.unstubAllEnvs(); }
   });
-  it('routes only staff day requests from the Gateway with scoped credentials and durable replay protection', async () => {
+  it('routes staff schedule questions with scoped credentials and durable replay protection', async () => {
     const store = driver.scope(guild), data = store.resources(moduleId).data;
     const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: 'postgres', DATABASE_URL: 'postgres://localhost/fixture',
       DISCORD_GUILD_ID: guild, DASHBOARD_ORIGIN: 'http://localhost:3000', OWNER_USER_IDS: owner });
@@ -233,31 +233,103 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       expect(String(target)).toBe('https://fixture.invalid/api/v1/discord/events');
       expect(new Headers(init!.headers).get('Authorization')).toBe('Bearer ' + key);
       expect(JSON.parse(String(init!.body))).toEqual({ op: 'message', guildId: guild, channelId: channel, actorId: owner, requestId: id, text: 'What events do we have tomorrow?' });
+      const searchId = '200000000000000003', text = 'find event: Smash';
+      await send({ id: searchId, content: text });
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(4));
+      expect(JSON.parse(String(fetcher.mock.calls[1]![1]!.body))).toEqual({
+        op: 'message', guildId: guild, channelId: channel, actorId: owner, requestId: searchId, text
+      });
+      await send({ id: '200000000000000004', content: 'events: help' });
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(5));
+      expect(reply.mock.calls[4]![0]).toEqual({ content: expect.stringContaining('find event:'), allowedMentions });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      fetcher.mockClear(); reply.mockClear();
       await host.stop(); host = makeHost(); await host.sync();
-      await send(); await host.stop();
-      expect(fetcher).toHaveBeenCalledOnce(); expect(reply).toHaveBeenCalledTimes(2);
+      await send(); await send({ id: searchId, content: text }); await host.stop();
+      expect(fetcher).not.toHaveBeenCalled(); expect(reply).not.toHaveBeenCalled();
       await vault.disable('GG_ASSISTANT_API_KEY', current.revision);
       host = makeHost(); await host.sync(); await send({ id: '200000000000000002' });
-      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(3));
-      expect(fetcher).toHaveBeenCalledOnce(); expect(browse).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledOnce());
+      expect(fetcher).not.toHaveBeenCalled(); expect(browse).not.toHaveBeenCalled();
       expect(error).not.toHaveBeenCalled();
       const stored = JSON.stringify(await data.list({ prefix: 'assistant-' }));
-      for (const value of ['tomorrow', 'Sample', key, signing]) expect(stored).not.toContain(value);
+      for (const value of ['tomorrow', 'Sample', 'Smash', key, signing]) expect(stored).not.toContain(value);
     } finally { await host.stop(); vi.unstubAllEnvs(); }
   });
-  it('routes a fixture clarification through Discord buttons, modal submission and a single private confirmation', async () => {
+  it('binds a cold-cache Discord reply to the current card and rechecks membership on every turn', async () => {
+    const store = driver.scope(guild), vault = store.secrets(definition);
+    const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: 'postgres', DATABASE_URL: 'postgres://localhost/fixture',
+      DISCORD_GUILD_ID: guild, DASHBOARD_ORIGIN: 'http://localhost:3000', OWNER_USER_IDS: owner });
+    const botId = '100000000000000003', messageId = '500000000000000001', newId = '500000000000000002';
+    const actionId = crypto.randomUUID(), next = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ kind: 'clarification', text: 'Through what date?', actionId, canConfirm: false, expiresAt }))
+      .mockResolvedValueOnce(Response.json({ kind: 'preview', text: 'PC and PJs @here', actionId: next, canConfirm: true, expiresAt }));
+    const error = vi.fn(), edit = vi.fn(), reply = vi.fn().mockResolvedValueOnce({ id: messageId }).mockResolvedValue({ id: newId });
+    const host = new ModuleHost(guild, [createBot({ store, validateDestination: async () => {} }, vi.fn(), fetcher)], store, { info() {}, error });
+    const roles = new Map([[viewerRole, {}]]);
+    const membership = vi.fn(async () => ({ id: owner, guild: { id: guild }, roles: { cache: roles } }));
+    const content = 'create bi weekly events on wednesday starting this week for pc and pjs';
+    const send = (id: string, change = {}) => dispatchModuleMessage({
+      id, content, author: { id: owner, bot: false }, guildId: guild, guild: { id: guild, members: { fetch: membership } },
+      channelId: channel, channel: { type: 0, messages: { edit } }, webhookId: null, reply, ...change
+    } as unknown as Message, { config, host, botId, available: () => true });
+    vi.stubEnv('MODULE_SECRET_ENCRYPTION_KEY', 'd'.repeat(64));
+    try {
+      for (const [name, value] of Object.entries({ GG_ASSISTANT_ORIGIN: 'https://fixture.invalid',
+        GG_ASSISTANT_API_KEY: 'gg_test_' + 'a'.repeat(64), GG_EVENTS_SIGNING_SECRET: 'fixture-only-signing-key-32-characters' })) {
+        await vault.replace(name, (await vault.metadata(name)).revision, value);
+      }
+      const before = await store.getModule(moduleId);
+      await store.updateModule(moduleId, before.desiredRevision, owner, { enabled: true, settings: {
+        mode: 'disconnected', staffChannelIds: [], assistant: { guildId: guild, channelId: channel, writerRoleIds: [viewerRole] }
+      } });
+      await host.sync();
+      await send('500000000000000003');
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledOnce());
+      const answer = { content: 'Through April 28', type: 19, reference: { guildId: guild, channelId: channel, messageId, type: 0 },
+        mentions: { repliedUser: { id: botId } } };
+      roles.clear();
+      await send('500000000000000004', answer);
+      expect(reply).toHaveBeenCalledTimes(2);
+      expect(fetcher).toHaveBeenCalledOnce();
+      roles.set(viewerRole, {});
+      await send('500000000000000005', answer);
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(3));
+      await send('500000000000000006', { ...answer, content });
+      expect(membership).toHaveBeenCalledTimes(4);
+      expect(membership).toHaveBeenLastCalledWith({ user: owner, force: true });
+      const allowedMentions = { parse: [], repliedUser: false };
+      expect(edit).toHaveBeenCalledExactlyOnceWith(messageId, { components: [], allowedMentions });
+      expect(reply.mock.calls[2]![0]).toMatchObject({ content: 'PC and PJs @here', allowedMentions });
+      expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([
+        { op: 'message', guildId: guild, channelId: channel, actorId: owner, requestId: '500000000000000003', text: content },
+        { op: 'message', guildId: guild, channelId: channel, actorId: owner, requestId: '500000000000000005', text: answer.content, actionId }
+      ]);
+      expect(error).not.toHaveBeenCalled();
+    } finally { await host.stop(); vi.unstubAllEnvs(); }
+  });
+  const move = 'move occurrence 68956a23-783c-4e7f-bdd6-a794bc956b10 2027-04-16 to 2027-04-17 ';
+  it.each([
+    { requestId: '300000000000000005', text: 'Create a private booking tomorrow', kind: 'clarification',
+      prompt: 'What time?', label: 'Your answer', replacement: '6 pm',
+      preview: 'Private booking @everyone\n<@' + owner + '> at 6 pm', receipt: 'Private receipt @here' },
+    { requestId: '300000000000000006', text: move + '17:00-20:00', kind: 'preview',
+      prompt: 'Fixture conflict on April 17.', label: 'Paste the full revised command', replacement: move + '19:00-22:00',
+      preview: 'Move only 2027-04-16 18:00-21:00 to 2027-04-17 19:00-22:00.\nOther dates unchanged.', receipt: 'One occurrence moved.' }
+  ])('routes a fixture $kind via a modal and only one confirmation', async ({ requestId, text, kind, prompt, label, replacement, preview, receipt }) => {
     const store = driver.scope(guild), vault = store.secrets(definition);
     const config = readConfig({ NODE_ENV: 'test', STORAGE_PROVIDER: 'postgres', DATABASE_URL: 'postgres://localhost/fixture',
       DISCORD_GUILD_ID: guild, DASHBOARD_ORIGIN: 'http://localhost:3000', OWNER_USER_IDS: owner });
     const actorId = '300000000000000001', botId = '300000000000000002', messageId = '300000000000000003';
-    const writer = '300000000000000004', requestId = '300000000000000005';
+    const writer = '300000000000000004';
     const first = 'bd3492de-bca1-4b67-8925-4ac29dd2454b', second = '3db2af1d-82aa-4529-999b-2aede1a78d9b';
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
-    const text = 'Create a private booking tomorrow', preview = 'Private booking @everyone\n<@' + owner + '> at 6 pm';
     const fetcher = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ kind: 'clarification', text: 'What time?', actionId: first, canConfirm: false, expiresAt }))
+      .mockResolvedValueOnce(Response.json({ kind, text: prompt, actionId: first, canConfirm: false, expiresAt }))
       .mockResolvedValueOnce(Response.json({ kind: 'preview', text: preview, actionId: second, canConfirm: true, expiresAt }))
-      .mockResolvedValueOnce(Response.json({ kind: 'confirmed', text: 'Private receipt @here', eventId: crypto.randomUUID(), url: null }));
+      .mockResolvedValueOnce(Response.json({ kind: 'confirmed', text: receipt, eventId: crypto.randomUUID(), url: null }));
     const error = vi.fn(), browse = vi.fn();
     const host = new ModuleHost(guild, [createBot({ store, validateDestination: async () => {} }, browse, fetcher)], store, { info() {}, error });
     const route = { config, host, botId, available: () => true };
@@ -288,29 +360,29 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       await dispatchModuleMessage({ ...scope, id: requestId, author: user, content: text, webhookId: null, reply: card,
         guild: { id: guild, members: { fetch: async () => member } } } as unknown as Message, route);
       await vi.waitFor(() => expect(card).toHaveBeenCalledOnce());
-      const prefix = 'omo:gottagacha-events:', answer = prefix + 'answer:' + first;
-      expect(buttons()).toEqual([answer, prefix + 'cancel:' + first]);
-      await act('400000000000000001', answer);
+      const prefix = 'omo:gottagacha-events:', revise = prefix + (kind === 'clarification' ? 'answer:' : 'edit:') + first;
+      expect(buttons()).toEqual([revise, prefix + 'cancel:' + first]);
+      await act('400000000000000001', revise);
       const modal = showModal.mock.calls[0]![0].toJSON();
-      expect(modal.components).toMatchObject([{ components: [{ max_length: 2000, required: true }] }]);
+      expect(modal.components).toMatchObject([{ components: [{ label, max_length: 2000, required: true }] }]);
       expect(deferUpdate).not.toHaveBeenCalled();
-      await act('400000000000000002', modal.custom_id, '6 pm');
+      await act('400000000000000002', modal.custom_id, replacement);
       const confirm = prefix + 'confirm:' + second;
       expect(card.mock.calls[1]![0].content).toBe(preview);
       expect(buttons()).toEqual([prefix + 'edit:' + second, confirm, prefix + 'cancel:' + second]);
-      await act('400000000000000003', answer);
+      await act('400000000000000003', revise);
       await act('400000000000000004', confirm, undefined, []);
       expect(fetcher).toHaveBeenCalledTimes(2);
       await Promise.all([act('400000000000000005', confirm), act('400000000000000006', confirm)]);
       const source = { guildId: guild, channelId: channel, actorId };
       expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)))).toEqual([
         { ...source, op: 'message', requestId, text },
-        { ...source, op: 'message', requestId: '400000000000000002', actionId: first, text: '6 pm' },
+        { ...source, op: 'message', requestId: '400000000000000002', actionId: first, text: replacement },
         { ...source, op: 'confirm', requestId: '400000000000000005', actionId: second }
       ]);
       expect(deferUpdate).toHaveBeenCalledTimes(2);
       expect(notice).toHaveBeenCalledTimes(3);
-      expect(card.mock.calls[2]![0]).toMatchObject({ content: 'Private receipt @here', components: [] });
+      expect(card.mock.calls[2]![0]).toMatchObject({ content: receipt, components: [] });
       for (const [payload] of [...card.mock.calls, ...notice.mock.calls]) expect(payload.allowedMentions).toEqual({ parse: [], repliedUser: false });
       expect(error).not.toHaveBeenCalled(); expect(browse).not.toHaveBeenCalled();
     } finally { await host.stop(); vi.unstubAllEnvs(); }

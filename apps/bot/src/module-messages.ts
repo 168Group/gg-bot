@@ -3,6 +3,7 @@ import { accessFor } from '../../../packages/core/src/access.js';
 import type { Config } from '../../../packages/core/src/config.js';
 import type { ModuleHost } from '../../../packages/core/src/host.js';
 import { cardPayload, noMentions } from './module-components.js';
+import { nativeReplyMetadata } from '../../../modules/gottagacha-events/assistant/native-reply.js';
 
 interface MessageRouting {
   config: Config;
@@ -25,6 +26,7 @@ export async function dispatchModuleMessage(message: Message, routing: MessageRo
   const access = accessFor(config, member.id, roles, true);
   await host.message({ guildId: config.DISCORD_GUILD_ID, userId: member.id, channelId: message.channelId,
     access, options: {}, id: message.id, content: message.content, mentionsBot,
+    ...nativeReplyMetadata(message, botId, available),
     roleIds: Object.freeze(roles.filter(role => role !== config.DISCORD_GUILD_ID)), channelType: message.channel?.type,
     reply: async text => {
       if (available()) await message.reply({ content: text.slice(0, 2000), allowedMentions: noMentions });

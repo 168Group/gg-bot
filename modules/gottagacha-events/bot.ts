@@ -2,6 +2,7 @@ import type { BotModule, BotModuleContext } from '../../packages/module-sdk/src/
 import type { ModulePackageServices } from '../../packages/core/src/module-package.js';
 import { canMutate } from '../../packages/core/src/access.js';
 import { staffIntent } from './assistant/intent.js';
+import { replyTarget } from './assistant/native-reply.js';
 import { staffChannelExcluded } from './assistant/privacy.js';
 import { StaffAssistant } from './assistant/workflow.js';
 import { API_KEY_PATTERN, EventReadError, fetchEvents } from './client.js';
@@ -81,7 +82,7 @@ export function createBot(services: ModulePackageServices, reader: EventReader =
       };
       context.onCommand('events upcoming', upcomingReply);
       context.onBotMention({ access: 'member' }, async message => {
-        if (settings.assistant?.channelId === message.channelId && staffIntent(message.content, message.mentionsBot)) return;
+        if (settings.assistant?.channelId === message.channelId && (replyTarget(message) !== undefined || staffIntent(message.content, message.mentionsBot))) return;
         if (settings.mode === 'disconnected' || !asksForEvents(message.content) || !replyGate.allow(message)) return;
         await message.reply(await upcomingReply());
       });

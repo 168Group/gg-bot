@@ -12,7 +12,7 @@ Overlapping activity gets one trailing notification per thread. A wake has up to
 
 ## Staff event assistant (v1, off by default)
 
-The assistant is independent of the community feed. OMOBot PR #10 supplies current role IDs, buttons and modals. The local fixture suite covers the full flow through the Discord routers. Keep production access off pending staging acceptance and rollout approval.
+The assistant is independent of the community feed. OMOBot PR #10 supplies current role IDs, buttons and modals. The local fixture suite covers the full flow through the Discord routers. A small downstream adapter verifies Discord replies and clears superseded buttons while generic SDK support is pending. The website runs the language model. Keep provider credentials on the website.
 
 ### Set up an isolated staging test
 
@@ -26,16 +26,82 @@ The assistant is independent of the community feed. OMOBot PR #10 supplies curre
 
 ### Ask and review
 
-- Readers can ask `What events do we have today?`, `Events tomorrow?` or `Events on 2027-03-05`. The website selects the Detroit day and returns only its public schedule. The bot sends the messages in order.
-- Writers can ask `event: Create a public game night next Friday, 6 to 9 pm, tabletop`. A direct request such as `Create a private booking tomorrow at 6 pm` also works. Use the prefix and a creation verb for other wording. The assistant accepts a single leading bot mention. It ignores ordinary conversation, typed decisions, DMs, bots, webhooks and other channels. The community mention and slash-command paths still use only the cache.
-- For the optional staging tournament pilot, writers can prefix a creation request with `WhoComing tournament:`. Discord passes that prefix intact to GG. Review the **WhoComing TEST** label before confirming. Only the website handles registration.
-- **Answer** or **Edit** opens a form. Only the original writer can act on this card. Each answer sends the submitted text with the previous action and replaces the card with the website's exact new review. **Confirm** appears only on an eligible preview. A real click is required. **Cancel** closes the draft. Private receipts use only the supplied text. This module never constructs links, runs a model or writes to the calendar directly.
+In the designated staff text channel, ask a question in your own words. No slash command or mention is required. Try `What can you do?` or `events: help` for examples that match your role. Help stays in the bot. All dates and times use Detroit local time.
+
+**An example conversation for Event Managers**
+
+1. Send `Create bi weekly events on Wednesday starting this week for PC and PJs`.
+2. If this Wednesday has passed, the assistant proposes a new start. Use Discord **Reply** on the newest question to say `yes` or give another date. A yes here accepts the proposed date only.
+3. Reply to each new question with the missing details. These can include the end date, start and finish times, venue space, public or private visibility, seats per date and a description. Use `unlimited` for open capacity or `skip` when asked for a description. **Answer** opens a form if you prefer.
+4. Read every date on the preview. To change something, reply to the preview or use **Edit**. Only the original Event Manager can use **Confirm** to save. **Cancel** discards the proposal.
+
+Each new question or preview has its own ten-minute review window. Reply directly to the latest card, even when you only need to send a number. Standalone answers, forwarded messages and replies to another conversation cannot update the draft. A change to a message you already sent does not edit a proposal.
+
+#### Public schedule
+
+| Ask | What to expect |
+| --- | --- |
+| `What’s happening this weekend?`, `What events do we have next Wednesday?` | A weekend or a named day |
+| `What's on today?`, `Events tomorrow?`, `Events on 2027-04-16` | One day |
+| `events this week`, `events next week` | Today through Sunday, or next Monday through Sunday |
+| `events this month`, `events next month` | Today through month end, or all of next month |
+| `events 2027-03-01 to 2027-04-30` | An inclusive range of up to 93 days |
+| `find event: Smash`, `When is Smash?` | Upcoming title matches within 365 days |
+| `When is the next Smash?` | The next matching date |
+
+Listings include GG event IDs. Ask again to see changes. Earlier replies are snapshots. An empty public schedule does not establish space availability. Narrow the date range or title if GG reports more matches. A title search is literal and case-insensitive, with up to 100 characters. Keep the question on one line without Discord mentions or links. Use `find event:` for titles that sound like conversation.
+
+#### Event Manager proposals
+
+For a single event, try `Create a private booking tomorrow at 6 pm`. For a regular group, ask for weekly or every-other-week dates. New conversational groups use independent dates so a public session can move without shifting the others. Older repeating events can share one ID and still require a whole-series change.
+
+**Optional shortcut for a list of dates.** For monthly tournaments or irregular schedules, use `create dates:` with a title, public or private visibility, one active space key, seats per date (1–500 or unlimited) and 2–24 distinct future dates within 365 days. The dates can span months and have different hours. Each session starts and ends on the same Detroit day. Send the whole list in one message. Keep the receipt with each date's ID. Only public events can be moved from Discord.
+
+```text
+create dates: Smash | public | tabletop | 32 | 2027-03-05 18:00-21:00, 2027-03-20 17:00-20:00, 2027-04-16 18:00-21:00
+```
+
+For a regular tournament group, replace the list with `weekly` or `biweekly` and an inclusive cutoff date. This example produces seven individually editable dates, including April 16.
+
+```text
+create dates: Smash | public | tabletop | 32 | biweekly 2027-03-05 through 2027-05-28 18:00-21:00
+```
+
+The separate `WhoComing tournament:` prefix requires one public date and an explicit capacity of 1–500. Verify the website's registration and mode labels. Only the website handles registration.
+
+#### Moving a public event
+
+Try `Move Smash on March 5 to March 6 from 7 to 10 pm`. Give the original date and new hours. If multiple events match, use the GG ID from the public schedule to identify the right one. Say “the whole series” explicitly for a group change. Check the scope and all affected dates in the preview.
+
+For the shortcuts below, copy the GG ID in place of `ID`. Use the original date first, then the new date and both times. Use the same date twice for a time-only change. The examples below are alternatives.
+
+| Goal | Message |
+| --- | --- |
+| Change the hours of one event | `move occurrence ID 2027-04-16 to 2027-04-16 19:00-22:00` |
+| Move just that date to Saturday | `move occurrence ID 2027-04-16 to 2027-04-17 19:00-22:00` |
+| Shift the entire group by one day | `move series ID 2027-03-05 to 2027-03-06 18:00-21:00` |
+
+`reschedule` also works in place of `move`. For a whole group, supply the earliest date and its ID. All members must still be in the future. The new hours apply to **every** selected date, even when the original hours differed. Check each before-and-after line. The website can block a change for protected registrations, a stale original date, a conflict or an unsupported repeating rule. Use **GG Admin → Events** to review blocked events and rosters. Avoid creating a duplicate to work around a blocked move.
+
+A production move can trigger WhoComing guest notifications. The Discord receipt confirms the GG calendar update. Verify registration sync separately in GG Admin. Existing WhoComing repeating records with rosters tied to each date can only change hours as a series.
+
+#### Reviewing changes
+
+**Answer** and **Edit** open a form. If you started with the structured `create dates:` or `move occurrence` / `move series` shortcut (including the `reschedule` alias), paste the complete replacement command. To target a different event or switch between a single date and the entire group, cancel and start a fresh proposal. For an ordinary proposal a correction such as `Keep the same dates and change every session to 7 to 10 pm Detroit time` works. The latest card replaces the earlier proposal. Only the original writer with a current role can use the controls. **Cancel** discards the proposal. **Confirm** on an eligible production card applies a real calendar change.
+
+Keep customer follow-ups in the request thread. The matching website release adds a **For review only** note when it detects a schedule change. Check each date against the customer's latest message. If they give a new start time without an end time, confirm the full time range. Ask whether proposed dates are alternatives or all required.
+
+Accepting the request starts planning. It never reserves a space. A customer message or an edit to a Discord post cannot reschedule a booking. Once the host and staff agree, use only the event ID and schedule in the assistant channel. Keep customer contact details out of commands. Check the receipt before confirming the new time with the host in the ticket.
+
+The assistant accepts a single leading bot mention. It ignores ordinary conversation, typed decisions, DMs, bots, webhooks and other channels. The community mention and slash-command paths still use only the cache. The bot displays the website's exact previews and receipts. It never constructs links, runs a model or writes to the calendar directly.
 
 The signed request uses the Discord message or interaction ID. It has a 16 KiB body limit, no redirects, a 30-second attempt deadline and at most one retry within 65 seconds. Retries sign identical bytes with a fresh timestamp. Short rate limits wait for Retry-After. Longer ones pause the actor locally. After an inconclusive decision the card closes. Check the website with staff before proposing anything again. Never retry a potentially successful confirmation as a new event.
 
 A guild-scoped ten-minute claim records only that the incoming message ID was seen. Actor, action, control and modal bindings stay in worker memory until expiry, replacement, restart or settings change. The website owns replay and transaction safety. Old controls can remain visible after an outage or restart but no longer authorize an operation. Request a fresh review. Failed or oversized responses cannot produce a partial review. All Discord replies, updates and notices suppress mention and reply notifications.
 
 ### Acceptance still required
+
+The website team must apply its rescheduling migration and release the matching signed route before this version of the staff assistant is enabled. Preserve confirmed creation records for group membership. Verify a public read and a cancelled preview first. To roll back, turn the staff command channel off. The separate forum listener can stay enabled.
 
 Run `pnpm exec vitest run --project unit modules/gottagacha-events/tests` for offline fixtures and `pnpm test:integration tests/integration/gottagacha-events.test.ts` for Discord routing with local PostgreSQL and PocketBase. Before any separately approved rollout, exercise the signed route with staging readers and writers. Check a public series spanning a Detroit clock change, busy space, role removal, double click, stale edit, cancellation and a private booking. Verify the public site, metadata, RSVP and calendar feeds contain no private details. Check service health and storage traffic under the expected load. Each accepted message adds a claim, two settings checks and three scoped lookups. Decisions and modal submissions repeat the checks and lookups.
 

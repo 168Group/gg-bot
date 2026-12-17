@@ -2,13 +2,37 @@ import { HttpError } from '../../../packages/core/src/access.js';
 import { discordId, type AssistantSettings } from '../definition.js';
 import type { BotModuleContext, ModuleButton, ModuleComponentInteraction, ModuleMessage } from '../../../packages/module-sdk/src/server.js';
 import { staffIntent } from './intent.js';
+import { replyTarget, type CardReply } from './native-reply.js';
 import { AssistantError, postCommand, type Command, type Review } from './transport.js';
 
 const stale = 'This review is no longer current. Use the latest card or request a fresh proposal.';
 const denied = 'Only the original writer with a current event writer role can use these controls.';
 const unavailable = 'The staff event assistant is unavailable. Ask an owner to check the connection.';
-const uncertain = 'I couldn’t verify the result. Check the website with staff before proposing the event again.';
+const uncertain = 'I couldn’t verify the result. Check the website with staff before trying again.';
 const lifetime = 10 * 60_000;
+
+function staffHelp(writer: boolean) {
+  const reads = [
+    '**Public events · Detroit time**',
+    '`What’s happening this weekend?` · `What events do we have next Wednesday?`',
+    '`events this week` · `events next month` · `events 2027-03-01 to 2027-04-30` (up to 93 days)',
+    '`find event: Smash` · `When is the next Smash?`',
+    'Ask again for updates. Public results do not show private bookings.'
+  ];
+  if (!writer) return reads.join('\n');
+  return [...reads, '', '**Propose a change · Event Managers**',
+    '`Create biweekly events on Wednesdays starting this week for PC and PJs.`',
+    '`Move Smash on March 5 to March 6 from 7 to 10 pm.`',
+    'Use Discord Reply on my latest question or preview, or click Answer or Edit. Check the dates, hours and visibility. Only the Confirm button saves a change.',
+    '', '**Optional shortcuts**',
+    '`create dates: Smash | public | tabletop | 32 | 2027-03-05 18:00-21:00, 2027-04-16 17:00-20:00`',
+    'For a regular group, replace the date list with `weekly 2027-03-05 through 2027-05-28 18:00-21:00` or use `biweekly` for every other week.',
+    'To move a public event, replace ID with its GG event ID from a listing.',
+    '`move occurrence ID 2027-04-16 to 2027-04-17 19:00-22:00`',
+    'Repeat the original date to change just the hours. Use `move series` with the first ID and date to change every date. Dates sharing one event ID cannot move individually.',
+    'If you start with a shortcut for a group or move, send the full revised command when editing.'
+  ].join('\n');
+}
 
 function source(event: ModuleMessage | ModuleComponentInteraction) {
   return { guildId: event.guildId, channelId: event.channelId!, actorId: event.userId, requestId: event.id };
@@ -29,14 +53,16 @@ type Card = {
   actorId: string;
   expires: number;
   controls: ModuleButton[];
+  replaceCommand: boolean;
   modal?: string;
   busy: boolean;
 };
+type Previous = { card: Card; target: CardReply };
 
-function cardFor(review: Review, actorId: string): Card {
+function cardFor(review: Review, actorId: string, replaceCommand: boolean): Card {
   const expires = Math.min(Date.parse(review.expiresAt), Date.now() + lifetime);
   if (expires <= Date.now()) throw new AssistantError('stale');
-  return { actionId: review.actionId, actorId, expires, controls: buttons(review), busy: false };
+  return { actionId: review.actionId, actorId, expires, controls: buttons(review), replaceCommand, busy: false };
 }
 
 export class StaffAssistant {
@@ -85,26 +111,66 @@ export class StaffAssistant {
 
   // Parsing can take 30 seconds. Release the shared worker queue while waiting and abort on disable.
   receive(message: ModuleMessage) {
-    const request = staffIntent(message.content, message.mentionsBot);
-    if (!request || !this.inScope(message)) return;
+    if (!this.inScope(message)) return;
+    const target = replyTarget(message);
+    if (target === null) return;
+    let previous: Previous | undefined;
+    if (target) {
+      const card = this.cards.get(target.id);
+      if (!card || !message.content.trim()) return;
+      if (card.actorId !== message.userId || !this.writer(message)) return message.reply(denied);
+      if (card.busy) return message.reply('I’m already processing this review.');
+      previous = { card, target };
+      if (card.expires <= Date.now()) {
+        return this.retire(previous).then(() => {
+          if (!this.controller.signal.aborted) return message.reply(stale);
+        });
+      }
+      if (/^(?:please\s+|yes[, ]+)?(?:confirm|cancel|publish|approve|save|go ahead|do it|✅|❌)[.!?]*$/i.test(message.content.trim())) {
+        return message.reply('Use the buttons on the latest card to confirm or cancel.');
+      }
+    }
+    const request = previous
+      ? { kind: 'draft' as const, text: message.content, replaceCommand: previous.card.replaceCommand }
+      : staffIntent(message.content, message.mentionsBot);
+    if (!request) return;
     for (const [id, card] of this.cards) if (card.expires <= Date.now() && !card.busy) this.cards.delete(id);
     for (const [id, until] of this.cooldowns) if (until <= Date.now()) this.cooldowns.delete(id);
-    if (this.pending.size >= 8 || this.cards.size >= 250) return message.reply('The assistant is busy. Please try again shortly.');
-    const task = this.start(message, request).catch(() => {
+    if (this.pending.size >= 8 || (!previous && this.cards.size >= 250)) return message.reply('The assistant is busy. Please try again shortly.');
+    // Use the same synchronous lock as button clicks and modal submissions.
+    if (previous) previous.card.busy = true;
+    const task = this.start(message, request, previous).catch(() => {
       this.context.logger.error('Staff event reply failed.');
-    }).finally(() => { this.pending.delete(task); });
+    }).finally(() => {
+      if (previous) previous.card.busy = false;
+      this.pending.delete(task);
+    });
     this.pending.add(task);
   }
 
-  private async start(message: ModuleMessage, request: NonNullable<ReturnType<typeof staffIntent>>) {
+  private async retire({ card, target }: Previous) {
+    if (this.cards.get(target.id) !== card) return;
+    this.cards.delete(target.id);
+    try { await target.clearButtons(); }
+    catch { this.context.logger.error('Staff event controls could not be cleared.'); }
+  }
+
+  private async start(message: ModuleMessage, request: NonNullable<ReturnType<typeof staffIntent>>, previous?: Previous) {
     if (request.kind === 'draft') {
       if (!message.replyCard || !message.roleIds) return message.reply(unavailable);
-      if (!this.writer(message)) return message.reply('You need an event writer role to prepare a draft. You can still ask for today’s or tomorrow’s events.');
+      if (!this.writer(message)) return message.reply('You need an event writer role to create or move events. Try `events: help` for public schedule questions.');
     }
     try {
       // The durable claim covers Gateway replay, including after a worker restart. Store no content.
       await this.context.data.put('assistant-request:' + message.id, { received: true }, 0, lifetime);
-      const result = await this.send({ op: 'message', ...source(message), text: request.text });
+      if (request.kind === 'help') {
+        if (await this.channelSafe() && !this.controller.signal.aborted) await message.reply(staffHelp(this.writer(message)));
+        return;
+      }
+      const result = await this.send({ op: 'message', ...source(message), text: request.text,
+        ...(previous && { actionId: previous.card.actionId }) });
+      if (this.controller.signal.aborted) return;
+      if (previous) await this.retire(previous);
       if (this.controller.signal.aborted) return;
       if (request.kind === 'schedule' && result.kind === 'schedule') {
         for (const text of result.messages) {
@@ -112,12 +178,16 @@ export class StaffAssistant {
           await message.reply(text);
         }
       } else if (request.kind === 'draft' && (result.kind === 'clarification' || result.kind === 'preview')) {
-        const card = cardFor(result, message.userId);
+        const card = cardFor(result, message.userId, request.replaceCommand);
         const sent = await message.replyCard!({ content: result.text, buttons: card.controls });
         if (!this.controller.signal.aborted && discordId.safeParse(sent.id).success) this.cards.set(sent.id, card);
       } else await message.reply(unavailable);
     } catch (error) {
       if (this.controller.signal.aborted || (error instanceof HttpError && error.code === 'REVISION_CONFLICT')) return;
+      if (previous && error instanceof AssistantError && ['stale', 'uncertain'].includes(error.kind)) {
+        await this.retire(previous);
+      }
+      if (this.controller.signal.aborted) return;
       await message.reply(error instanceof AssistantError && error.kind === 'uncertain'
         ? 'I couldn’t get a complete response. Please try your question or proposal again.' : this.feedback(error));
     }
@@ -140,7 +210,7 @@ export class StaffAssistant {
       // This must be the first acknowledgement, before any storage or HTTP round trip.
       const id = `s:${card.actionId}:${event.id}`;
       await event.showModal({ id, title: edit ? 'Edit event draft' : 'Answer a question',
-        label: edit ? 'What should change?' : 'Your answer', maxLength: 2000 });
+        label: card.replaceCommand ? 'Paste the full revised command' : edit ? 'What should change?' : 'Your answer', maxLength: 2000 });
       card.modal = id;
       return;
     }
@@ -163,7 +233,7 @@ export class StaffAssistant {
       if (this.controller.signal.aborted) return;
       this.cards.delete(event.messageId);
       if (result.kind === 'schedule') throw new AssistantError('stale');
-      const next = result.kind === 'preview' || result.kind === 'clarification' ? cardFor(result, event.userId) : null;
+      const next = result.kind === 'preview' || result.kind === 'clarification' ? cardFor(result, event.userId, card.replaceCommand) : null;
       // Replace text and controls together. Never activate an unseen revision if Discord rejects the edit.
       await event.update({ content: result.text, buttons: next?.controls ?? [] });
       if (next && !this.controller.signal.aborted) this.cards.set(event.messageId, next);

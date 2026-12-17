@@ -1,3 +1,5 @@
+import type { Message } from 'discord.js';
+import { nativeReplyMetadata } from '../assistant/native-reply.js';
 import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HttpError } from '../../../packages/core/src/access.js';
@@ -16,6 +18,10 @@ const settings = { mode: 'disconnected', staffChannelIds: [], assistant };
 const member = { guildId, channelId, userId, roleIds: [writer], channelType: 0 };
 const actionId = 'bd3492de-bca1-4b67-8925-4ac29dd2454b', nextId = 'a2345678-abcd-4abc-8def-123456789abc';
 const original = 'Create a public Smash night every other Friday from March 5 through May 28 2027, 6 to 9 pm, tabletop.';
+const ggId = '68956a23-783c-4e7f-bdd6-a794bc956b10';
+const group = 'create dates: Smash | public | tabletop | 32 | 2027-03-05 18:00-21:00, 2027-03-20 17:00-20:00, 2027-04-16 18:00-21:00';
+const moveOne = `move occurrence ${ggId} 2027-04-16 to 2027-04-17 19:00-22:00`;
+const moveAll = `reschedule series ${ggId} 2027-03-05 to 2027-03-06 18:00-21:00`;
 const preview = (extra = {}) => ({ kind: 'preview', text: 'Create PUBLIC event\nTitle: Smash night\n@everyone <@123> · **Friday**',
   canConfirm: true, actionId, expiresAt: new Date(Date.now() + 600000).toISOString(), ...extra });
 const confirmed = { kind: 'confirmed', text: 'Private event created. Reference: ' + nextId, eventId: nextId, url: null };
@@ -128,6 +134,243 @@ describe('staff assistant opt-in and reads', () => {
     expect(f.fetcher).not.toHaveBeenCalled(); expect(f.get).not.toHaveBeenCalled();
     f.logging.appliedSettings = { ...defaultLoggingSettings, excludedChannelIds: [channelId] };
     await f.send({ id: '999999999999999999' }); expect(f.fetcher).toHaveBeenCalledOnce();
+  });
+});
+
+const staffRequest = 'create bi weekly events on wednesday starting this week for pc and pjs';
+const followupId = '444444444444444445', revisedCardId = '777777777777777778';
+const botId = '999999999999999999';
+function replyTo(id = messageId, change = {}, edit = vi.fn().mockResolvedValue(undefined)) {
+  return nativeReplyMetadata({
+    type: 19, guildId, channelId, reference: { type: 0, guildId, channelId, messageId: id },
+    mentions: { repliedUser: { id: botId } }, channel: { messages: { edit } }, ...change
+  } as unknown as Message, botId, () => true);
+}
+
+describe('conversations on staff cards', () => {
+  it('routes conversational questions and proposals without rewriting the user’s wording', async () => {
+    const f = await fixture();
+    const reads = ['What’s happening this weekend?', 'What events do we have next Wednesday?', 'When’s the next Smash?', 'When is the next Smash',
+      'Can you please list events for next month?', 'What is on the schedule for March 5?', 'What do we have on Friday?'];
+    for (const [index, content] of reads.entries()) {
+      expect(staffIntent(content), content).toEqual({ kind: 'schedule', text: content });
+      f.response(schedule);
+      await f.send({ id: '44444444444444445' + index, content, roleIds: [] });
+    }
+    expect(f.sent().map(c => c.text)).toEqual(reads);
+    expect(f.replyCard).not.toHaveBeenCalled();
+    for (const content of [staffRequest, 'Could you host a Smash tournament?', 'Can we set up PC and PJs every other week?',
+      'Please add a Wednesday event', 'Plan a session', 'Schedule a private booking', 'Move Smash to tomorrow',
+      'Move Smash on March 5 to March 6 from 7 to 10 pm', 'Can we reschedule Smash to next Wednesday?',
+      'Move ' + ggId, 'Reschedule Smash', 'Move Smash']) {
+      expect(staffIntent(content), content).toEqual({ kind: 'draft', text: content, replaceCommand: false });
+      await f.send({ content, roleIds: [] });
+    }
+    expect(f.sent()).toHaveLength(reads.length);
+    for (const text of ['Yes', 'No description', 'Wednesday at 7 pm', 'Let’s create an event', 'Can we add a ticket for Wednesday?',
+      'Move the channel to Friday', 'When’s my shift?', 'What do we have to do next Wednesday?', 'Please set up a role for an event',
+      'Could you set up the printer tomorrow?', 'Please move this to Wednesday', 'Reschedule my appointment']) {
+      expect(staffIntent(text), text).toBeNull();
+    }
+  });
+
+  it('passes yes only as an answer, keeps a correctable card open and invalidates it on expiry', async () => {
+    const f = await fixture(), edit = vi.fn().mockResolvedValue(undefined);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    f.response(preview({ kind: 'clarification', canConfirm: false, text: 'Start next Wednesday?' }));
+    await f.send({ content: staffRequest });
+    await f.send({ content: 'yes', id: followupId });
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    f.response({ error: { code: 'clarify', message: 'Give a date.' } }, 400);
+    await f.send({ ...replyTo(messageId, {}, edit), content: 'yes', id: followupId });
+    expect(f.sent()[1]).toEqual({ op: 'message', ...source, actionId, text: 'yes', requestId: followupId });
+    expect(f.reply).toHaveBeenCalledWith('Give a date.');
+    expect(edit).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + 600000);
+    await f.send({ ...replyTo(messageId, {}, edit), content: 'December 23', id: '444444444444444446' });
+    expect(edit).toHaveBeenCalledOnce();
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the original writer, fresh Discord IDs and only the latest action through two direct replies', async () => {
+    const f = await fixture(), edit = vi.fn().mockResolvedValue(undefined);
+    const question = { kind: 'clarification', text: 'When should this end?', canConfirm: false };
+    f.response(preview(question)); await f.send({ content: staffRequest });
+    f.replyCard.mockResolvedValueOnce({ id: revisedCardId });
+    f.response(preview({ ...question, actionId: nextId, text: 'What should the description say?' }));
+    const answer = { ...replyTo(messageId, {}, edit), id: followupId, content: 'March 31, 6 to 9 pm.' };
+    await f.send(answer); await f.send(answer);
+    await f.send({ ...answer, id: '444444444444444446', content: original });
+    expect(edit).toHaveBeenCalledExactlyOnceWith(messageId, { components: [], allowedMentions: { parse: [], repliedUser: false } });
+    const third = '777777777777777779';
+    f.replyCard.mockResolvedValueOnce({ id: third });
+    f.response(preview({ actionId: ggId, text: 'PC and PJs\nBring pajamas! @here' }));
+    await f.send({ ...replyTo(revisedCardId, {}, edit), id: '444444444444444447', content: 'Bring pajamas! @here' });
+    expect(f.sent()).toEqual([
+      { op: 'message', ...source, requestId: '444444444444444444', text: staffRequest },
+      { op: 'message', ...source, requestId: followupId, text: answer.content, actionId },
+      { op: 'message', ...source, requestId: '444444444444444447', text: 'Bring pajamas! @here', actionId: nextId }
+    ]);
+    expect(f.replyCard.mock.calls.map(([c]) => c.content)).toEqual([question.text, 'What should the description say?', 'PC and PJs\nBring pajamas! @here']);
+    expect(edit).toHaveBeenCalledTimes(2);
+    await f.handle(f.event('cancel:' + actionId));
+    await f.handle(f.event('confirm:' + ggId, { messageId: revisedCardId }));
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    const click = f.event('confirm:' + ggId, { messageId: third });
+    f.response(confirmed); await f.handle(click);
+    expect(f.sent()[3]).toEqual({ op: 'confirm', ...source, requestId: click.id, actionId: ggId });
+    expect(JSON.stringify([...f.records.values()])).not.toContain('pajamas');
+  });
+
+  it('drops missing, deleted, forwarded, cross-channel, other-author and unowned references even for new commands', async () => {
+    const f = await fixture(); await f.send();
+    const ref = { guildId, channelId, messageId };
+    for (const options of [{ type: 0 }, { reference: null }, { reference: { ...ref, type: 1 } },
+      { reference: { ...ref, guildId: writer } }, { reference: { ...ref, channelId: writer } },
+      { mentions: { repliedUser: null } }, { mentions: { repliedUser: { id: userId } } }]) {
+      await f.send({ ...replyTo(messageId, options), id: followupId });
+    }
+    await f.send({ ...replyTo(revisedCardId), id: followupId });
+    expect(f.reply).not.toHaveBeenCalled();
+    for (const change of [{ roleIds: [] }, { userId: writer }, { content: 'Confirm!' }, { content: 'Cancel' }, { content: '✅' }]) {
+      await f.send({ ...replyTo(), id: followupId, ...change });
+    }
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    expect(f.reply).toHaveBeenCalledTimes(5);
+  });
+
+  it('locks edits against concurrent replies and clicks, failing closed even if Discord cannot clear the card', async () => {
+    const f = await fixture(); await f.send();
+    let deliver!: (result: Response) => void;
+    f.fetcher.mockReturnValueOnce(new Promise<Response>(resolve => { deliver = resolve; }));
+    const edit = vi.fn().mockRejectedValue(new Error('sensitive'));
+    const answer = { ...replyTo(messageId, {}, edit), id: followupId, content: 'Change that to 7 pm' };
+    await f.send(answer);
+    await f.handle(f.event('confirm:' + actionId));
+    await f.send({ ...answer, id: '444444444444444446' });
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    deliver(Response.json({ error: { code: 'gone', message: 'private' } }, { status: 410 }));
+    await setImmediate();
+    expect(edit).toHaveBeenCalledOnce();
+    await f.handle(f.event('confirm:' + actionId));
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect(f.logger.error).toHaveBeenCalledExactlyOnceWith('Staff event controls could not be cleared.');
+  });
+});
+
+describe('staff schedule questions and date changes', () => {
+  it('limits new searches and moves to deliberate commands, preserving title spelling and scope', () => {
+    for (const text of ['events this week', 'EVENTS NEXT WEEK?', 'Events this month', 'events next month',
+      'events 2027-03-01 to 2027-04-30', 'events 2027-03-01 through 2027-04-30', 'find event: Pokémon TCG',
+      'when is Smash?', 'When is the next Smash?']) {
+      expect(staffIntent(text)).toEqual({ kind: 'schedule', text });
+    }
+    for (const text of [group, moveOne, moveAll, moveOne.replace('move', 'Reschedule'), moveAll.replace('reschedule', 'MOVE'),
+      moveOne.replace('04-17', '04-16'), group.replace('public', 'private').replace('32', 'unlimited')]) {
+      expect(staffIntent('event: ' + text)).toMatchObject({ kind: 'draft', text, replaceCommand: true });
+    }
+    for (const text of ['I remember events next month', 'events this week and tickets', 'when is our shift?',
+      'when is <@123> free?', 'when is Smash? Can someone check?', 'find event: ', 'find event: ' + 'a'.repeat(101),
+      'find event: Smash\n' + moveOne, 'move series tickets into another channel',
+      'accept: ' + group, 'note: ' + moveAll, 'When is Smash?\nConfirm', 'help', 'WhoComing tournament: ' + moveOne]) {
+      expect(staffIntent(text), text).toBeNull();
+    }
+  });
+
+  it('keeps help local, scoped to the channel and role, and deduplicated', async () => {
+    const f = await fixture(), content = 'events: help';
+    await f.send({ content, channelType: 11 });
+    for (let i = 0; i < 2; i++) await f.send({ content, roleIds: [] });
+    expect(f.reply).toHaveBeenCalledOnce();
+    const [reader] = f.reply.mock.calls[0]!;
+    expect(reader).toContain('find event:'); expect(reader).not.toContain('move occurrence');
+    await f.send({ content, id: '444444444444444445' });
+    const [manager] = f.reply.mock.calls[1]!;
+    expect(manager).toContain('create dates:'); expect(manager).toContain('move occurrence');
+    expect(manager).toContain('weekly'); expect(manager).toContain('biweekly');
+    expect(manager).toContain('move series'); expect(manager.length).toBeLessThanOrEqual(1900);
+    f.state.desiredRevision++;
+    await f.send({ content, id: '444444444444444446' });
+    expect(f.reply).toHaveBeenCalledTimes(2);
+    expect(f.replyCard).not.toHaveBeenCalled(); expect(f.get).not.toHaveBeenCalled(); expect(f.fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each(['weekly', 'biweekly'])('submits one %s group and displays every website-supplied date across months', async cadence => {
+    const f = await fixture();
+    const content = `create dates: Smash | public | tabletop | 32 | ${cadence} 2027-03-05 through 2027-05-28 18:00-21:00`;
+    const dates = ['03-05', '03-12', '03-19', '03-26', '04-02', '04-09', '04-16', '04-23', '04-30', '05-07', '05-14', '05-21', '05-28'];
+    const lines = dates.filter((_, i) => cadence === 'weekly' || i % 2 === 0).map(day => `2027-${day} 18:00–21:00`);
+    const text = ['Public group · Detroit', ...lines].join('\n');
+    f.response(preview({ text }));
+    await f.send({ content });
+    expect(f.sent()).toEqual([{ ...source, op: 'message', requestId: '444444444444444444', text: content }]);
+    expect(f.replyCard).toHaveBeenCalledOnce();
+    expect(f.replyCard.mock.calls[0]![0].content).toBe(text);
+    const click = f.event('confirm:' + actionId);
+    f.response({ error: { code: 'stale_action', message: 'A date is no longer available.' } }, 409);
+    await f.handle(click); await f.handle(f.event('confirm:' + actionId));
+    expect(click.update).toHaveBeenCalledWith({ buttons: [] });
+    expect(f.sent().slice(1)).toEqual([{ ...source, op: 'confirm', requestId: click.id, actionId }]);
+  });
+
+  it('keeps search read-only and re-reads a changed schedule on a new question', async () => {
+    const f = await fixture();
+    const question = 'When is the next Smash?';
+    const before = ['Upcoming public events', `2027-04-16 · 18:00 · Smash · ${ggId}`];
+    const after = ['Upcoming public events', `2027-04-17 · 19:00 · Smash · ${ggId}`];
+    f.response({ ...schedule, messages: before }); f.response({ ...schedule, messages: after });
+    for (const id of ['444444444444444444', '444444444444444445']) {
+      await f.send({ content: question, id, roleIds: [] });
+    }
+    expect(f.reply.mock.calls.flat()).toEqual([...before, ...after]);
+    expect(f.sent().map(c => c.text)).toEqual([question, question]);
+    await f.send({ content: 'find event: Smash', id: '444444444444444446' }); // unexpected preview
+    expect(f.replyCard).not.toHaveBeenCalled();
+    expect(JSON.stringify([...f.records.values()])).not.toContain('Smash');
+  });
+
+  it.each([group, moveOne, moveAll])('requires a current writer for %s and submits only an actor-bound proposal', async content => {
+    const f = await fixture();
+    await f.send({ content, roleIds: [], access: 'owner' });
+    await f.send({ content, channelType: 11 }); await f.send({ content, channelId: writer });
+    expect(f.fetcher).not.toHaveBeenCalled(); expect(f.get).not.toHaveBeenCalled();
+    const text = 'Fixture conflict or protected roster.\n2027-04-16 cannot be moved.';
+    f.response(preview({ canConfirm: false, text })); await f.send({ content });
+    const card = f.replyCard.mock.calls[0]![0];
+    expect(card.content).toBe(text); expect(card.buttons.map(b => b.label)).toEqual(['Edit', 'Cancel']);
+    await f.handle(f.event('confirm:' + actionId));
+    await f.handle(f.event('edit:' + actionId, { roleIds: [] }));
+    expect(f.sent()).toEqual([{ ...source, op: 'message', requestId: '444444444444444444', text: content }]);
+  });
+
+  it('keeps one group together through replacement, stale clicks, role loss and duplicate confirmation', async () => {
+    const f = await fixture(), revised = group.replace('04-16 18:00-21:00', '04-17 19:00-22:00');
+    f.response({ ...preview(), kind: 'clarification', canConfirm: false, text: 'Check the third date.' });
+    await f.send({ content: group });
+    const answer = f.event('answer:' + actionId);
+    await f.handle(answer);
+    const modal = answer.showModal.mock.calls[0]![0];
+    expect(modal.label).toContain('full revised command');
+    const text = 'Fixture dates · Detroit\n2027-03-05 18:00-21:00\n2027-03-20 17:00-20:00\n2027-04-17 19:00-22:00';
+    f.response(preview({ actionId: nextId, text }));
+    const submit = f.event(modal.id, { kind: 'modal', value: revised });
+    await f.handle(submit);
+    expect(submit.update.mock.calls[0]![0].content).toEqual(text);
+    const edit = f.event('edit:' + nextId);
+    await f.handle(edit);
+    expect(edit.showModal.mock.calls[0]![0].label).toBe(modal.label);
+    await f.handle(f.event('confirm:' + actionId));
+    await f.handle(f.event('confirm:' + nextId, { roleIds: [] }));
+    const click = f.event('confirm:' + nextId);
+    const receipt = 'Created three fixture dates.\nFirst, second and third receipts as supplied by GG.';
+    f.response({ ...confirmed, eventId: ggId, url: 'https://fixture.invalid/events/' + ggId, text: receipt });
+    await Promise.all([f.handle(click), f.handle(f.event('confirm:' + nextId))]);
+    expect(click.update).toHaveBeenCalledWith({ content: receipt, buttons: [] });
+    expect(f.sent()).toEqual([
+      { ...source, op: 'message', requestId: '444444444444444444', text: group },
+      { ...source, op: 'message', requestId: submit.id, text: revised, actionId },
+      { ...source, op: 'confirm', requestId: click.id, actionId: nextId }
+    ]);
   });
 });
 
