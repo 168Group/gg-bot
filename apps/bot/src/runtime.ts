@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Client, Events, MessageFlags, Options, PermissionFlagsBits, type GuildChannel } from 'discord.js';
 import { openStorage } from '../../../packages/db/src/factory.js';
-import { StorageRequestError, transientStorageFailure } from '../../../packages/db/src/pocketbase.js';
+import { storageStartup } from './storage-startup.js';
 import type { LeaseLoss, LeaseStatus } from '../../../packages/db/src/contracts.js';
 import type { Config } from '../../../packages/core/src/config.js';
 import { accessFor, HttpError } from '../../../packages/core/src/access.js';
@@ -40,20 +40,7 @@ export async function startBot(config: Config, token: string, startupWaitMs = 90
   // Storage can be briefly away at startup (a host restart, a hibernated instance) and a redeploy overlaps the
   // previous worker whose lease lingers until it expires. Wait for both instead of crashing, so the host does not
   // exhaust its restart budget before the condition clears. Waiting holds no ownership and runs no protected work.
-  const deadline = Date.now() + startupWaitMs;
-  const transient = (error: unknown) => error instanceof StorageRequestError ? transientStorageFailure(error)
-    : error instanceof HttpError ? error.statusCode === 503 : error instanceof Error && error.message.includes('already holds this guild lock');
-  const untilReady = async <T>(what: string, attempt: () => Promise<T>): Promise<T> => {
-    for (let failures = 0; ; failures++) {
-      try { return await attempt(); }
-      catch (error) {
-        if (Date.now() >= deadline || !transient(error)) throw error;
-        const delay = Math.min(60000, 5000 * 2 ** Math.min(failures, 4));
-        console.info(`${what}. Retrying in ${delay / 1000} seconds.`, error instanceof StorageRequestError ? JSON.stringify(error.failure) : '');
-        await new Promise(resolve => setTimeout(resolve, delay));
-      }
-    }
-  };
+  const untilReady = storageStartup(startupWaitMs, Boolean(scope && pocketHost));
   await untilReady('Storage is not ready yet', () => store.initialize(config.COMMUNITY_NAME, modules));
   let stopped = false, ready = false, initialized = false, sequence = 0, dropped = 0;
   let lastStorageSuccess = 0;
