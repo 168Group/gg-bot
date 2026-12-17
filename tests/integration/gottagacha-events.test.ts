@@ -204,7 +204,8 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
     const validateDestination = vi.fn(), browse = vi.fn(), error = vi.fn();
     const makeHost = () => new ModuleHost(guild, [createBot({ store, validateDestination }, browse, fetcher)], store, { info() {}, error });
     let host = makeHost();
-    const reply = vi.fn(), id = '200000000000000001';
+    let sentId = 600000000000000001n;
+    const reply = vi.fn<(payload: unknown) => Promise<{ id: string }>>(async () => ({ id: String(sentId++) })), id = '200000000000000001';
     const member = { id: owner, guild: { id: guild }, roles: { cache: new Map() } };
     const membership = vi.fn(async () => member);
     const send = async (change = {}) => dispatchModuleMessage({
@@ -228,7 +229,10 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(2));
       expect(membership).toHaveBeenCalledWith({ user: owner, force: true });
       const allowedMentions = { parse: [], repliedUser: false };
-      expect(reply.mock.calls.flat()).toEqual([{ content: 'Sample @everyone', allowedMentions }, { content: 'Sample <@' + owner + '>', allowedMentions }]);
+      expect(reply.mock.calls.flat()).toEqual([
+        { content: 'Sample @everyone', allowedMentions, components: [] },
+        { content: 'Sample <@' + owner + '>', allowedMentions, components: [] }
+      ]);
       const [target, init] = fetcher.mock.calls[0]!;
       expect(String(target)).toBe('https://fixture.invalid/api/v1/discord/events');
       expect(new Headers(init!.headers).get('Authorization')).toBe('Bearer ' + key);
@@ -241,11 +245,31 @@ describe.each(['postgres', 'pocketbase'] as const)('GottaGacha events with %s', 
       });
       await send({ id: '200000000000000004', content: 'events: help' });
       await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(5));
-      expect(reply.mock.calls[4]![0]).toEqual({ content: expect.stringContaining('find event:'), allowedMentions });
+      expect(reply.mock.calls[4]![0]).toEqual({ content: expect.stringContaining('What’s happening tonight?'), allowedMentions });
+      const targetId = '600000000000000004';
+      const answer = { id: '200000000000000005', type: 19, content: 'Is it every Monday?',
+        reference: { type: 0, guildId: guild, channelId: channel, messageId: targetId },
+        mentions: { repliedUser: { id: '100000000000000003' } } };
+      await send({ ...answer, author: { id: owner, bot: true } });
+      await send({ ...answer, webhookId: owner });
+      await send({ ...answer, reference: { ...answer.reference, channelId: guild } });
+      await send({ ...answer, channel: { type: 11 } });
+      await send({ ...answer, content: 'Confirm' });
+      await send({ ...answer, content: 'Create a Smash event' });
       expect(fetcher).toHaveBeenCalledTimes(2);
+      const formatted = '**Smash**\nMonday, Mar 8 · 7 PM to 10 PM\n@here';
+      fetcher.mockResolvedValueOnce(Response.json({ kind: 'schedule', date: '2027-03-08', messages: [formatted] }));
+      await send(answer); await send(answer);
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(6));
+      expect(reply.mock.calls[5]![0]).toEqual({ content: formatted, components: [], allowedMentions });
+      expect(JSON.parse(String(fetcher.mock.calls[2]![1]!.body))).toEqual({
+        op: 'message', guildId: guild, channelId: channel, actorId: owner, requestId: answer.id, text: 'Do we have Smash every Monday?'
+      });
+      expect(fetcher).toHaveBeenCalledTimes(3);
       fetcher.mockClear(); reply.mockClear();
       await host.stop(); host = makeHost(); await host.sync();
-      await send(); await send({ id: searchId, content: text }); await host.stop();
+      await send(); await send({ id: searchId, content: text });
+      await send({ ...answer, id: '200000000000000006' }); await host.stop();
       expect(fetcher).not.toHaveBeenCalled(); expect(reply).not.toHaveBeenCalled();
       await vault.disable('GG_ASSISTANT_API_KEY', current.revision);
       host = makeHost(); await host.sync(); await send({ id: '200000000000000002' });

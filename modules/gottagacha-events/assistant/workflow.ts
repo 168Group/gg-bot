@@ -1,37 +1,47 @@
 import { HttpError } from '../../../packages/core/src/access.js';
 import { discordId, type AssistantSettings } from '../definition.js';
 import type { BotModuleContext, ModuleButton, ModuleComponentInteraction, ModuleMessage } from '../../../packages/module-sdk/src/server.js';
+import { scheduleFollowup, type Schedule } from './questions.js';
 import { staffIntent } from './intent.js';
 import { replyTarget, type CardReply } from './native-reply.js';
 import { AssistantError, postCommand, type Command, type Review } from './transport.js';
 
-const stale = 'This review is no longer current. Use the latest card or request a fresh proposal.';
-const denied = 'Only the original writer with a current event writer role can use these controls.';
+const stale = 'This draft is out of date. Use the latest preview or ask for a fresh proposal.';
+const denied = 'Only the Event Manager who started this draft can change it.';
 const unavailable = 'The staff event assistant is unavailable. Ask an owner to check the connection.';
 const uncertain = 'I couldn’t verify the result. Check the website with staff before trying again.';
 const lifetime = 10 * 60_000;
 
-function staffHelp(writer: boolean) {
+function staffHelp(writer: boolean, shortcuts: boolean) {
+  if (shortcuts) {
+    const reads = [
+      '**Find an event ID**',
+      '`find event: Smash` lists matching public dates with IDs.',
+      'Use `events 2027-03-01 to 2027-04-30` for a date range of up to 93 days.'
+    ];
+    if (!writer) return reads.join('\n');
+    return [...reads, '', '**Group 2–24 dates**',
+      '`create dates: Smash | public | tabletop | 32 | 2027-03-05 18:00-21:00, 2027-04-16 17:00-20:00`',
+      'Or replace the list with `weekly 2027-03-05 through 2027-05-28 18:00-21:00`. Use `biweekly` for every other week.',
+      '', '**Move one public date**',
+      '`move occurrence ID 2027-04-16 to 2027-04-17 19:00-22:00`',
+      'Replace ID with the GG event ID. For the whole group, use `move series` with the first ID and date.',
+      'When editing a shortcut, send the entire revised command.'
+    ].join('\n');
+  }
   const reads = [
-    '**Public events · Detroit time**',
-    '`What’s happening this weekend?` · `What events do we have next Wednesday?`',
-    '`events this week` · `events next month` · `events 2027-03-01 to 2027-04-30` (up to 93 days)',
-    '`find event: Smash` · `When is the next Smash?`',
-    'Ask again for updates. Public results do not show private bookings.'
+    '**What’s on at GG?**',
+    'I can check the public calendar in Detroit time.',
+    '- What’s happening tonight?',
+    '- When’s the next Friday Night Magic?',
+    '- Do we play Gundam every Monday?',
+    '',
+    'Use **Reply** on a result to ask “What about Tuesdays?”'
   ];
-  if (!writer) return reads.join('\n');
-  return [...reads, '', '**Propose a change · Event Managers**',
-    '`Create biweekly events on Wednesdays starting this week for PC and PJs.`',
-    '`Move Smash on March 5 to March 6 from 7 to 10 pm.`',
-    'Use Discord Reply on my latest question or preview, or click Answer or Edit. Check the dates, hours and visibility. Only the Confirm button saves a change.',
-    '', '**Optional shortcuts**',
-    '`create dates: Smash | public | tabletop | 32 | 2027-03-05 18:00-21:00, 2027-04-16 17:00-20:00`',
-    'For a regular group, replace the date list with `weekly 2027-03-05 through 2027-05-28 18:00-21:00` or use `biweekly` for every other week.',
-    'To move a public event, replace ID with its GG event ID from a listing.',
-    '`move occurrence ID 2027-04-16 to 2027-04-17 19:00-22:00`',
-    'Repeat the original date to change just the hours. Use `move series` with the first ID and date to change every date. Dates sharing one event ID cannot move individually.',
-    'If you start with a shortcut for a group or move, send the full revised command when editing.'
-  ].join('\n');
+  if (writer) reads.push('', '**Planning an event?**',
+    'Try “Set up a PC and PJs event every other Wednesday” or “Move Smash from March 5 to March 6.”',
+    'I’ll ask for anything missing. Reply to my latest question or use **Answer**. Check the preview and click **Confirm** to save.');
+  return [...reads, '', 'Need event IDs or exact dates? Try `events: shortcuts`.'].join('\n');
 }
 
 function source(event: ModuleMessage | ModuleComponentInteraction) {
@@ -58,6 +68,8 @@ type Card = {
   busy: boolean;
 };
 type Previous = { card: Card; target: CardReply };
+type Request = NonNullable<ReturnType<typeof staffIntent> | ReturnType<typeof scheduleFollowup>>;
+type PublicReply = { actorId: string; subject?: string; expires: number; timer: NodeJS.Timeout };
 
 function cardFor(review: Review, actorId: string, replaceCommand: boolean): Card {
   const expires = Math.min(Date.parse(review.expiresAt), Date.now() + lifetime);
@@ -67,6 +79,7 @@ function cardFor(review: Review, actorId: string, replaceCommand: boolean): Card
 
 export class StaffAssistant {
   private readonly cards = new Map<string, Card>();
+  private readonly publicReplies = new Map<string, PublicReply>();
   private readonly cooldowns = new Map<string, number>();
   private readonly controller = new AbortController();
   private readonly pending = new Set<Promise<void>>();
@@ -115,7 +128,14 @@ export class StaffAssistant {
     const target = replyTarget(message);
     if (target === null) return;
     let previous: Previous | undefined;
-    if (target) {
+    let request: Request | null;
+    const result = target && this.publicReplies.get(target.id);
+    if (result) {
+      if (result.actorId !== message.userId || result.expires <= Date.now()) return;
+      // A public reply can start another read, never a proposal or decision.
+      request = scheduleFollowup(message.content, result.subject) ?? staffIntent(message.content, message.mentionsBot);
+      if (request?.kind !== 'schedule' && request?.kind !== 'which-event') return;
+    } else if (target) {
       const card = this.cards.get(target.id);
       if (!card || !message.content.trim()) return;
       if (card.actorId !== message.userId || !this.writer(message)) return message.reply(denied);
@@ -129,10 +149,8 @@ export class StaffAssistant {
       if (/^(?:please\s+|yes[, ]+)?(?:confirm|cancel|publish|approve|save|go ahead|do it|✅|❌)[.!?]*$/i.test(message.content.trim())) {
         return message.reply('Use the buttons on the latest card to confirm or cancel.');
       }
-    }
-    const request = previous
-      ? { kind: 'draft' as const, text: message.content, replaceCommand: previous.card.replaceCommand }
-      : staffIntent(message.content, message.mentionsBot);
+      request = { kind: 'draft', text: message.content, replaceCommand: card.replaceCommand };
+    } else request = staffIntent(message.content, message.mentionsBot);
     if (!request) return;
     for (const [id, card] of this.cards) if (card.expires <= Date.now() && !card.busy) this.cards.delete(id);
     for (const [id, until] of this.cooldowns) if (until <= Date.now()) this.cooldowns.delete(id);
@@ -155,17 +173,40 @@ export class StaffAssistant {
     catch { this.context.logger.error('Staff event controls could not be cleared.'); }
   }
 
-  private async start(message: ModuleMessage, request: NonNullable<ReturnType<typeof staffIntent>>, previous?: Previous) {
+  private async displaySchedule(message: ModuleMessage, request: Schedule, pages: string[]) {
+    for (const content of pages) {
+      if (this.controller.signal.aborted) return;
+      if (!message.replyCard) {
+        await message.reply(content);
+        continue;
+      }
+      // The SDK's plain reply has no returned ID. A buttonless card gives the
+      // identical message content plus the trusted Discord ID for a later Reply.
+      const { id } = await message.replyCard({ content, buttons: [] });
+      if (this.controller.signal.aborted || !discordId.safeParse(id).success) return;
+      if (this.publicReplies.size >= 250) {
+        const oldest = this.publicReplies.keys().next().value!;
+        clearTimeout(this.publicReplies.get(oldest)!.timer);
+        this.publicReplies.delete(oldest);
+      }
+      const timer = setTimeout(() => this.publicReplies.delete(id), lifetime).unref();
+      this.publicReplies.set(id, { actorId: message.userId, subject: request.subject, expires: Date.now() + lifetime, timer });
+    }
+  }
+
+  private async start(message: ModuleMessage, request: Request, previous?: Previous) {
     if (request.kind === 'draft') {
       if (!message.replyCard || !message.roleIds) return message.reply(unavailable);
-      if (!this.writer(message)) return message.reply('You need an event writer role to create or move events. Try `events: help` for public schedule questions.');
+      if (!this.writer(message)) return message.reply('Only Event Managers can create or move events. You can still ask me what’s on the public calendar.');
     }
     try {
       // The durable claim covers Gateway replay, including after a worker restart. Store no content.
       await this.context.data.put('assistant-request:' + message.id, { received: true }, 0, lifetime);
-      if (request.kind === 'help') {
-        if (await this.channelSafe() && !this.controller.signal.aborted) await message.reply(staffHelp(this.writer(message)));
-        return;
+      if (request.kind === 'help' || request.kind === 'shortcuts' || request.kind === 'which-event') {
+        if (!await this.channelSafe() || this.controller.signal.aborted) return;
+        return message.reply(request.kind === 'which-event'
+          ? 'Which event do you mean? Try “How often do we have Gundam TCG?”'
+          : staffHelp(this.writer(message), request.kind === 'shortcuts'));
       }
       const result = await this.send({ op: 'message', ...source(message), text: request.text,
         ...(previous && { actionId: previous.card.actionId }) });
@@ -173,10 +214,7 @@ export class StaffAssistant {
       if (previous) await this.retire(previous);
       if (this.controller.signal.aborted) return;
       if (request.kind === 'schedule' && result.kind === 'schedule') {
-        for (const text of result.messages) {
-          if (this.controller.signal.aborted) return;
-          await message.reply(text);
-        }
+        await this.displaySchedule(message, request, result.messages);
       } else if (request.kind === 'draft' && (result.kind === 'clarification' || result.kind === 'preview')) {
         const card = cardFor(result, message.userId, request.replaceCommand);
         const sent = await message.replyCard!({ content: result.text, buttons: card.controls });
@@ -251,6 +289,8 @@ export class StaffAssistant {
   async stop() {
     this.controller.abort();
     this.cards.clear();
+    for (const { timer } of this.publicReplies.values()) clearTimeout(timer);
+    this.publicReplies.clear();
     this.cooldowns.clear();
     await Promise.allSettled(this.pending);
   }

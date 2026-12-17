@@ -77,7 +77,10 @@ describe('signed staff transport fixtures', () => {
     });
     expect(first!.body).toBe(second!.body); expect(second!.timestamp).toBeGreaterThan(first!.timestamp);
   });
-  it.concurrent.each([{ ...preview, actionId: 'unsafe' }, { ...preview, text: 'x'.repeat(2001) }, { ...preview, kind: 'clarification' }, { kind: 'cancelled', text: 'wrong op' }])('never accepts malformed, oversized or mismatched responses', async data => {
+  it.concurrent.each([
+    { kind: 'schedule', date: '2027-03-05', messages: Array(5).fill('Page') },
+    { kind: 'schedule', date: '2027-03-05', messages: ['x'.repeat(1901)] },
+    { ...preview, actionId: 'unsafe' }, { ...preview, text: 'x'.repeat(2001) }, { ...preview, kind: 'clarification' }, { kind: 'cancelled', text: 'wrong op' }])('never accepts malformed, oversized or mismatched responses', async data => {
     let count = 0;
     const fetcher = async () => { count++; return Response.json(data); };
     await expect(postCommand(secrets, message, { fetcher })).rejects.toMatchObject({ kind: 'uncertain' });

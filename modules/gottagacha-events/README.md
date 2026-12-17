@@ -26,7 +26,15 @@ The assistant is independent of the community feed. OMOBot PR #10 supplies curre
 
 ### Ask and review
 
-In the designated staff text channel, ask a question in your own words. No slash command or mention is required. Try `What can you do?` or `events: help` for examples that match your role. Help stays in the bot. All dates and times use Detroit local time.
+In the designated staff text channel, ask a question in your own words. No slash command or mention is required. Try `What can you do?` or `events: help` for examples that match your role. Use `events: shortcuts` for the longer command reference. Help stays in the bot. All dates and times use Detroit local time.
+
+**An example conversation with the public calendar**
+
+1. Ask `When’s the next Friday Night Magic?` to see the next date and local hours. An overnight event tells you which day it ends.
+2. Use Discord **Reply** on the answer to ask `Is that every week?` or `What about next month?`. Juunnii checks the public calendar again using your original search topic.
+3. To try a different title, reply `I meant Gundam TCG` or ask a full question like `Do we have an event for Gundam every Monday?`.
+
+Only the person who asked can use a short reply, for up to ten minutes. A reply to a public result can only ask another public question. Start a separate message to propose a change.
 
 **An example conversation for Event Managers**
 
@@ -41,15 +49,17 @@ Each new question or preview has its own ten-minute review window. Reply directl
 
 | Ask | What to expect |
 | --- | --- |
+| `Anything going on tonight?` | Today’s evening schedule |
 | `What’s happening this weekend?`, `What events do we have next Wednesday?` | A weekend or a named day |
 | `What's on today?`, `Events tomorrow?`, `Events on 2027-04-16` | One day |
 | `events this week`, `events next week` | Today through Sunday, or next Monday through Sunday |
 | `events this month`, `events next month` | Today through month end, or all of next month |
 | `events 2027-03-01 to 2027-04-30` | An inclusive range of up to 93 days |
-| `find event: Smash`, `When is Smash?` | Upcoming title matches within 365 days |
-| `When is the next Smash?` | The next matching date |
+| `When is Smash?`, `What time does FNM start?` | The next public match or a suggestion if the title is unclear |
+| `How often do we have Gundam TCG?`, `Do we play Gundam on Mondays?` | Upcoming dates and any pattern the calendar supports |
+| `find event: Smash` | Literal title matches with GG event IDs for precise changes |
 
-Listings include GG event IDs. Ask again to see changes. Earlier replies are snapshots. An empty public schedule does not establish space availability. Narrow the date range or title if GG reports more matches. A title search is literal and case-insensitive, with up to 100 characters. Keep the question on one line without Discord mentions or links. Use `find event:` for titles that sound like conversation.
+Questions can use common abbreviations and minor misspellings. A related listing is only a suggestion. Search looks ahead up to 365 days and uses public titles of up to 100 characters. Use `find event:` for a case-insensitive literal search and IDs. Keep the question on one line without Discord mentions or links. Ask again to see changes. Earlier replies are snapshots. A repeating pattern covers the dates on the calendar and does not guarantee future dates. An empty public schedule does not establish space availability.
 
 #### Event Manager proposals
 
@@ -73,7 +83,7 @@ The separate `WhoComing tournament:` prefix requires one public date and an expl
 
 Try `Move Smash on March 5 to March 6 from 7 to 10 pm`. Give the original date and new hours. If multiple events match, use the GG ID from the public schedule to identify the right one. Say “the whole series” explicitly for a group change. Check the scope and all affected dates in the preview.
 
-For the shortcuts below, copy the GG ID in place of `ID`. Use the original date first, then the new date and both times. Use the same date twice for a time-only change. The examples below are alternatives.
+For the shortcuts below, use `find event: Smash` and copy the GG ID in place of `ID`. Use the original date first, then the new date and both times. Use the same date twice for a time-only change. The examples below are alternatives.
 
 | Goal | Message |
 | --- | --- |
@@ -97,7 +107,7 @@ The assistant accepts a single leading bot mention. It ignores ordinary conversa
 
 The signed request uses the Discord message or interaction ID. It has a 16 KiB body limit, no redirects, a 30-second attempt deadline and at most one retry within 65 seconds. Retries sign identical bytes with a fresh timestamp. Short rate limits wait for Retry-After. Longer ones pause the actor locally. After an inconclusive decision the card closes. Check the website with staff before proposing anything again. Never retry a potentially successful confirmation as a new event.
 
-A guild-scoped ten-minute claim records only that the incoming message ID was seen. Actor, action, control and modal bindings stay in worker memory until expiry, replacement, restart or settings change. The website owns replay and transaction safety. Old controls can remain visible after an outage or restart but no longer authorize an operation. Request a fresh review. Failed or oversized responses cannot produce a partial review. All Discord replies, updates and notices suppress mention and reply notifications.
+A guild-scoped ten-minute claim records only that the incoming message ID was seen. Short public follow-ups use a separate, bounded memory of the reader, sent message ID and search topic. It holds at most 250 results for ten minutes and clears on restart or reconfiguration. The bot never reads titles from a response to decide what to search or change. Actor, action, control and modal bindings stay in worker memory until expiry, replacement, restart or settings change. The website owns replay and transaction safety. Old controls can remain visible after an outage or restart but no longer authorize an operation. Request a fresh review. Failed or oversized responses cannot produce a partial review. All Discord replies, updates and notices suppress mention and reply notifications.
 
 ### Acceptance still required
 

@@ -112,10 +112,10 @@ describe('staff assistant opt-in and reads', () => {
     const f = await fixture();
     f.response(schedule);
     await f.send({ roleIds: [], access: 'owner' });
-    expect(f.reply).toHaveBeenCalledWith(expect.stringContaining('writer role')); expect(f.get).not.toHaveBeenCalled();
+    expect(f.reply).toHaveBeenCalledWith(expect.stringContaining('Event Managers')); expect(f.get).not.toHaveBeenCalled();
     f.reply.mockClear();
     for (let i = 0; i < 2; i++) await f.send({ roleIds: [], content: 'Events today?' });
-    expect(f.reply.mock.calls.flat()).toEqual(schedule.messages); expect(f.replyCard).not.toHaveBeenCalled();
+    expect(f.replyCard.mock.calls.map(([c]) => c)).toEqual(schedule.messages.map(content => ({ content, buttons: [] })));
     expect(f.sent()).toEqual([{ op: 'message', ...source, requestId: '444444444444444444', text: 'Events today?' }]);
     expect(f.get.mock.calls.flat()).toEqual(Object.keys(secrets));
     expect([...f.records.values()]).toEqual([{ received: true }]);
@@ -153,12 +153,12 @@ describe('conversations on staff cards', () => {
     const reads = ['What’s happening this weekend?', 'What events do we have next Wednesday?', 'When’s the next Smash?', 'When is the next Smash',
       'Can you please list events for next month?', 'What is on the schedule for March 5?', 'What do we have on Friday?'];
     for (const [index, content] of reads.entries()) {
-      expect(staffIntent(content), content).toEqual({ kind: 'schedule', text: content });
+      expect(staffIntent(content), content).toMatchObject({ kind: 'schedule', text: content });
       f.response(schedule);
       await f.send({ id: '44444444444444445' + index, content, roleIds: [] });
     }
     expect(f.sent().map(c => c.text)).toEqual(reads);
-    expect(f.replyCard).not.toHaveBeenCalled();
+    expect(f.replyCard.mock.calls.every(([c]) => !c.buttons.length)).toBe(true);
     for (const content of [staffRequest, 'Could you host a Smash tournament?', 'Can we set up PC and PJs every other week?',
       'Please add a Wednesday event', 'Plan a session', 'Schedule a private booking', 'Move Smash to tomorrow',
       'Move Smash on March 5 to March 6 from 7 to 10 pm', 'Can we reschedule Smash to next Wednesday?',
@@ -258,12 +258,152 @@ describe('conversations on staff cards', () => {
   });
 });
 
+describe('conversational public calendar reads', () => {
+  it('forwards the four reported questions unchanged as reads and shows only the supplied Discord markdown', async () => {
+    const questions = ["When's the next Smash tournament?", 'When is the next friday night magic',
+      'When is the next gundam card gam', 'Do we not have an event for gundam tcg every week on monday'];
+    // Synthetic responses. Only the website decides whether dates or likely title matches exist.
+    const answers = ['I couldn’t find **Smash** on the public calendar.',
+      '**Friday Night Magic** is tomorrow, **Friday, Dec 18**.\n9 PM to 2 AM Saturday · Detroit time',
+      '**Gundam Card Game**\nMonday, Dec 21 · 6 PM',
+      '**Gundam Card Game**\nI found two Mondays on the calendar.\n- Dec 21 · 6 PM\n- Jan 4 · 6 PM'];
+    const f = await fixture();
+    for (const [i, content] of questions.entries()) {
+      f.response({ ...schedule, messages: [answers[i]] });
+      await f.send({ content, roleIds: [], id: '44444444444444445' + i });
+    }
+    expect(f.sent()).toEqual(questions.map((text, i) => ({ ...source, op: 'message', requestId: '44444444444444445' + i, text })));
+    expect(f.replyCard.mock.calls.map(([c]) => c)).toEqual(answers.map(content => ({ content, buttons: [] })));
+    expect(f.reply).not.toHaveBeenCalled();
+    expect(f.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('recognises questions about times, named events, weekday patterns and upcoming dates', () => {
+    for (const text of ['What time is FNM?', 'What time does Friday Night Magic start?', 'When is Smash',
+      'Do we play Gundam every Monday?', 'Don’t we run Gundam on Mondays?', "Don't we have a Gundam tournament this week?",
+      'Do we have an event for Pokémon TCG this weekend?', 'Is there a Smash tournament this week?',
+      'Any Gundam events coming up?', 'Which days do we play Gundam?', 'How often do we have Magic?',
+      'Are there any Smash tournaments this weekend?', 'When do we run Lorcana?', 'Are we running PC and PJs this week?',
+      'What’s on tonight?', 'Anything going on tonight?', 'Please list events for tonight', 'Any events next month?',
+      'What day is FNM?', 'When are Pokémon tournaments?', 'How often is Gundam TCG?', 'what time does FNM begin']) {
+      expect(staffIntent(text), text).toMatchObject({ kind: 'schedule', text });
+    }
+    for (const text of ['Are we running out of pens?', 'Do we have coffee?', 'Any idea how to get there?', 'Do we have any shifts Monday?',
+      'What time is it?', 'How often do we have to do that?', 'Is there a ticket for Gundam?', 'What day is my appointment?',
+      'Do we have a game? Delete it', 'When’s Smash?\nMove it to Friday', 'Are we running <#123> tonight?', 'When is @everyone free?',
+      'What time does https://example.test start?', 'What about Monday?', 'Is it every week?', 'What time?', 'What time is the staff meeting?']) {
+      expect(staffIntent(text), text).toBeNull();
+    }
+  });
+
+  it('binds a short follow-up to the public topic, never a suggested title or a draft action', async () => {
+    const f = await fixture();
+    const first = 'Do we not have an event for gundam tcg every week on monday';
+    f.response({ ...schedule, messages: ['Try **another title**. @here ' + ggId] });
+    await f.send({ content: first, roleIds: [] });
+    const followup = { ...replyTo(), id: followupId, content: 'What about Tuesdays?', roleIds: [] };
+    await f.send({ id: followupId, content: followup.content });
+    await f.send({ ...followup, userId: writer });
+    await f.send({ ...followup, channelId: writer });
+    await f.send({ ...followup, ...replyTo(revisedCardId) });
+    await f.send({ ...followup, ...replyTo(messageId, { mentions: { repliedUser: null } }) });
+    for (const content of ['Confirm', 'Cancel', 'Create an event for Smash', 'Move Smash to tomorrow', 'Hello', 'What about Monday? @here']) {
+      await f.send({ ...followup, roleIds: [writer], content });
+    }
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    f.replyCard.mockResolvedValueOnce({ id: revisedCardId });
+    f.response({ ...schedule, messages: ['**Public dates**'] });
+    await f.send(followup); await f.send(followup);
+    f.response({ ...schedule, messages: ['**Upcoming schedule**'] });
+    await f.send({ ...replyTo(revisedCardId), id: '444444444444444446', content: 'Is that every week?', roleIds: [] });
+    expect(f.sent()).toEqual([
+      { op: 'message', ...source, requestId: '444444444444444444', text: first },
+      { op: 'message', ...source, requestId: followupId, text: 'Do we have gundam tcg on Tuesdays?' },
+      { op: 'message', ...source, requestId: '444444444444444446', text: 'How often do we have gundam tcg?' }
+    ]);
+    expect(f.replyCard.mock.calls.every(([c]) => c.buttons.length === 0)).toBe(true);
+    expect(JSON.stringify([...f.records.values()])).not.toContain('gundam');
+    expect(f.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('never guesses a title from a general listing and keeps a complete new question intact', async () => {
+    const f = await fixture();
+    f.response({ ...schedule, messages: ['**Friday Night Magic**', '**Smash**'] });
+    f.replyCard.mockResolvedValueOnce({ id: messageId }).mockResolvedValueOnce({ id: revisedCardId });
+    await f.send({ content: 'Anything going on tonight?', roleIds: [] });
+    await f.send({ ...replyTo(), content: 'What time is it?', id: followupId });
+    expect(f.reply).toHaveBeenCalledWith(expect.stringContaining('Which event'));
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    f.response(schedule);
+    await f.send({ ...replyTo(revisedCardId), content: 'What about next Wednesday?', id: '444444444444444446' });
+    f.response(schedule);
+    await f.send({ ...replyTo(revisedCardId), content: 'What time does FNM start?', id: '444444444444444447' });
+    expect(f.sent().map(c => c.text)).toEqual(['Anything going on tonight?', 'Events next Wednesday', 'What time does FNM start?']);
+  });
+
+  it('uses the reader’s corrected title on the next turn and never treats a correction as permission to write', async () => {
+    const f = await fixture();
+    f.response({ ...schedule, messages: ['Does it go by another name?'] });
+    await f.send({ content: 'When is the next GCG?' });
+    await f.send({ content: 'I meant Gundam TCG', id: followupId });
+    for (const content of ['I meant confirm', 'I meant create a private event', 'I meant our staff meeting', 'I meant <@123>']) {
+      await f.send({ ...replyTo(), id: followupId, content });
+    }
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    f.replyCard.mockResolvedValueOnce({ id: revisedCardId });
+    f.response({ ...schedule, messages: ['**Gundam TCG** is on **Monday, Dec 21**.\n7 PM to midnight · Detroit time'] });
+    await f.send({ ...replyTo(), content: 'I meant Gundam TCG', id: followupId });
+    f.response(schedule);
+    await f.send({ ...replyTo(revisedCardId), content: 'What time?', id: '444444444444444446' });
+    expect(f.sent().slice(1)).toEqual([
+      { op: 'message', ...source, requestId: followupId, text: 'When is the next Gundam TCG?' },
+      { op: 'message', ...source, requestId: '444444444444444446', text: 'What time is Gundam TCG?' }
+    ]);
+  });
+
+  it('asks for a name instead of recycling an ID or an ambiguous topic', async () => {
+    for (const content of ['When is the next Smash or Gundam tournament?', 'find event: ' + ggId]) {
+      const f = await fixture();
+      f.response({ ...schedule, messages: ['**Multiple choices**'] });
+      await f.send({ content });
+      await f.send({ ...replyTo(), id: followupId, content: 'Is that every week?' });
+      expect(f.reply).toHaveBeenCalledWith(expect.stringContaining('Which event'));
+      expect(f.fetcher).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('expires reply context, clears it on reconfiguration, and does not store search topics in claims', async () => {
+    const f = await fixture();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    f.response(schedule);
+    await f.send({ content: 'When is the next Smash?' });
+    vi.setSystemTime(Date.now() + 600000);
+    await f.send({ ...replyTo(), id: followupId, content: 'What time?' });
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    f.response(schedule);
+    await f.send({ id: followupId, content: 'What time is FNM?' });
+    await f.bot.applySettings(settings, 4);
+    f.state.desiredRevision = f.state.appliedRevision = 4;
+    await f.send({ ...replyTo(), content: 'What about Monday?', id: '444444444444444446' });
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    expect([...f.records.values()]).toEqual([{ received: true }, { received: true }]);
+  });
+
+  it('still supports a plain schedule reader without the SDK card helper', async () => {
+    const f = await fixture();
+    f.response(schedule);
+    await f.send({ roleIds: [], content: 'What’s happening tonight?', replyCard: undefined });
+    expect(f.reply.mock.calls.flat()).toEqual(schedule.messages);
+    expect(f.replyCard).not.toHaveBeenCalled();
+  });
+});
+
 describe('staff schedule questions and date changes', () => {
   it('limits new searches and moves to deliberate commands, preserving title spelling and scope', () => {
     for (const text of ['events this week', 'EVENTS NEXT WEEK?', 'Events this month', 'events next month',
       'events 2027-03-01 to 2027-04-30', 'events 2027-03-01 through 2027-04-30', 'find event: Pokémon TCG',
       'when is Smash?', 'When is the next Smash?']) {
-      expect(staffIntent(text)).toEqual({ kind: 'schedule', text });
+      expect(staffIntent(text)).toMatchObject({ kind: 'schedule', text });
     }
     for (const text of [group, moveOne, moveAll, moveOne.replace('move', 'Reschedule'), moveAll.replace('reschedule', 'MOVE'),
       moveOne.replace('04-17', '04-16'), group.replace('public', 'private').replace('32', 'unlimited')]) {
@@ -283,15 +423,22 @@ describe('staff schedule questions and date changes', () => {
     for (let i = 0; i < 2; i++) await f.send({ content, roleIds: [] });
     expect(f.reply).toHaveBeenCalledOnce();
     const [reader] = f.reply.mock.calls[0]!;
-    expect(reader).toContain('find event:'); expect(reader).not.toContain('move occurrence');
+    expect(reader).toContain('What’s happening tonight?'); expect(reader).not.toContain('Confirm');
     await f.send({ content, id: '444444444444444445' });
     const [manager] = f.reply.mock.calls[1]!;
-    expect(manager).toContain('create dates:'); expect(manager).toContain('move occurrence');
-    expect(manager).toContain('weekly'); expect(manager).toContain('biweekly');
-    expect(manager).toContain('move series'); expect(manager.length).toBeLessThanOrEqual(1900);
+    expect(manager).toContain('**Confirm**'); expect(manager).toContain('**Reply**');
+    expect(manager).not.toContain('create dates:'); expect(manager.length).toBeLessThan(640);
+    await f.send({ content: 'events: shortcuts', id: '444444444444444446' });
+    const [commands] = f.reply.mock.calls[2]!;
+    expect(commands).toContain('create dates:'); expect(commands).toContain('move occurrence');
+    expect(commands).toContain('weekly'); expect(commands).toContain('biweekly');
+    expect(commands).toContain('move series'); expect(commands.length).toBeLessThanOrEqual(1900);
+    await f.send({ content: 'events: shortcuts', id: '444444444444444447', roleIds: [] });
+    expect(f.reply.mock.calls[3]![0]).toContain('find event:');
+    expect(f.reply.mock.calls[3]![0]).not.toContain('move series');
     f.state.desiredRevision++;
-    await f.send({ content, id: '444444444444444446' });
-    expect(f.reply).toHaveBeenCalledTimes(2);
+    await f.send({ content, id: '444444444444444448' });
+    expect(f.reply).toHaveBeenCalledTimes(4);
     expect(f.replyCard).not.toHaveBeenCalled(); expect(f.get).not.toHaveBeenCalled(); expect(f.fetcher).not.toHaveBeenCalled();
   });
 
@@ -316,16 +463,16 @@ describe('staff schedule questions and date changes', () => {
   it('keeps search read-only and re-reads a changed schedule on a new question', async () => {
     const f = await fixture();
     const question = 'When is the next Smash?';
-    const before = ['Upcoming public events', `2027-04-16 · 18:00 · Smash · ${ggId}`];
-    const after = ['Upcoming public events', `2027-04-17 · 19:00 · Smash · ${ggId}`];
+    const before = ['**Smash** is on **Friday, Apr 16**.\n6 PM to 9 PM · Detroit time'];
+    const after = ['**Smash** is on **Saturday, Apr 17**.\n7 PM to 10 PM · Detroit time'];
     f.response({ ...schedule, messages: before }); f.response({ ...schedule, messages: after });
     for (const id of ['444444444444444444', '444444444444444445']) {
       await f.send({ content: question, id, roleIds: [] });
     }
-    expect(f.reply.mock.calls.flat()).toEqual([...before, ...after]);
+    expect(f.replyCard.mock.calls.map(([c]) => c)).toEqual([...before, ...after].map(content => ({ content, buttons: [] })));
     expect(f.sent().map(c => c.text)).toEqual([question, question]);
     await f.send({ content: 'find event: Smash', id: '444444444444444446' }); // unexpected preview
-    expect(f.replyCard).not.toHaveBeenCalled();
+    expect(f.replyCard).toHaveBeenCalledTimes(2);
     expect(JSON.stringify([...f.records.values()])).not.toContain('Smash');
   });
 

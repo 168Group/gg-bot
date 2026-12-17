@@ -14,7 +14,7 @@ const commandSchema = z.discriminatedUnion('op', [
 export type Command = z.infer<typeof commandSchema>;
 const review = { text: content, actionId: z.uuid(), expiresAt: z.iso.datetime() };
 const responseSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('schedule'), date: z.iso.date(), messages: z.array(content).min(1).max(64) }),
+  z.strictObject({ kind: z.literal('schedule'), date: z.iso.date(), messages: z.array(content.max(1900)).min(1).max(4) }),
   z.strictObject({ kind: z.literal('clarification'), ...review, canConfirm: z.literal(false) }),
   z.strictObject({ kind: z.literal('preview'), ...review, canConfirm: z.boolean() }),
   z.strictObject({ kind: z.literal('confirmed'), text: content, eventId: z.uuid(), url: z.url().nullable() }),
