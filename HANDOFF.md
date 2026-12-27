@@ -14,7 +14,9 @@ The owner decided in this session that WhoComing signups no longer block a move.
 
 Checks: website typecheck, lint on the assistant and WhoComing folders, and 231 tests across the assistant, concierge and WhoComing suites on a local throwaway PostgreSQL. A human round trip on this release is still unverified here. If WhoComing treats tonight’s finished event as closed, its sync may ask for staff review, which shows in GG Admin.
 
-Lesson for the next task: read the public events feed for the reported event before trusting a source-only diagnosis.
+The owner’s retry at 11:07 PM reached a full preview with no Confirm button: `GG RSVPs or a waitlist exist`. The event’s two signups are member seats transferred to WhoComing in the December 15 cutover. Their GG RSVP rows stay for audit, and the review counted them as active GG signups and refused any roster with an import history. Website PR #59 merged as `1f7804e` and deployed at 04:14 UTC on 2026-12-27. A committed, published transfer no longer blocks, the same as an edit in GG Admin. Any other active GG signup still blocks. The suites passed 231 tests, including a confirmed move of a date with a retained roster. The owner’s confirmation on this release is still unverified here.
+
+Lesson for the next task: read the public events feed for the reported event before trusting a source-only diagnosis. The feed cannot show private roster state, so say that plainly instead of naming the signup source.
 
 ## Staff move requests (2026-12-26, deployed)
 
