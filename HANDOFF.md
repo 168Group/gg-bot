@@ -2,6 +2,20 @@
 
 Updated 2026-12-26. This repository is **gg-bot**, GottaGacha’s downstream Discord bot powered by the reusable OMOBot framework from OMOWorlds. The mascot is **Juunni**, and the current deployment display name is **Juunnii**. The inherited framework is Apache 2.0 licensed. One deployment serves one configured guild. README is the public entry point. ROADMAP records unfinished work.
 
+## Staff moves on the live calendar (2026-12-26, follow-up deployed)
+
+After the release below, the owner sent two fully specified requests for tonight’s event, for example `Move Anime Movie Night from 12/26/2026 to 12/31/2026 from 7pm-9pm`. Both ended in a card that could only be cancelled, and a typed answer returned the generic “Please specify the exact event” feedback. The earlier diagnosis in this file was incomplete. It was made from source only. The public events feed shows the real state: tonight’s event has no assigned space, it had started, and it has two WhoComing signups. Nearly every event on the live calendar has no assigned space.
+
+Three website rules stacked up. An event with no space was reported as `No matching active public schedule`. A date that had started today was refused. A WhoComing roster needed zero signups and a count read in the last 30 minutes, while counts are read every six hours.
+
+Website PR #58 merged as `9770faf` and its production deployment succeeded at 02:39 UTC on 2026-12-27. The home and events pages returned 200 and the unsigned assistant route returned 401. An event with no assigned space now moves and keeps none, and any overlapping event blocks confirmation. Today’s date can move after its start time and the preview says so. A new review reads old WhoComing counts through the website’s existing sync service or queues its worker. Specific explanations replace the catch-all card, including events that run past midnight.
+
+The owner decided in this session that WhoComing signups no longer block a move. The preview shows the cached going and waitlisted counts and says guests keep their spots and may be notified. GG RSVPs, a GG waitlist, busy or unknown space, unhealthy rosters, day changes on repeating WhoComing records and single dates of repeating records still block. Every move still needs the requester’s button confirmation. The worker did not change and was not redeployed.
+
+Checks: website typecheck, lint on the assistant and WhoComing folders, and 231 tests across the assistant, concierge and WhoComing suites on a local throwaway PostgreSQL. A human round trip on this release is still unverified here. If WhoComing treats tonight’s finished event as closed, its sync may ask for staff review, which shows in GG Admin.
+
+Lesson for the next task: read the public events feed for the reported event before trusting a source-only diagnosis.
+
 ## Staff move requests (2026-12-26, deployed)
 
 Two Event Managers tried to move tonight’s public event in the live staff channel. `Can you move that event to jan 14th from 8pm to 9:30pm` got no reply. `Move anime movie night to 12/31/2026 @ 7pm - 9pm` got a card reading `anime movie night · → 2026-12-31 · 19:00–21:00` and `Which original date do you want to move?`. The second manager’s card correctly refused the first manager’s **Answer** click. That owner-only rule is unchanged.
@@ -10,7 +24,7 @@ Both causes were reproduced from source. The worker’s intent filter dropped ev
 
 The worker now forwards a pointed move when it names an event word (`that event`, `this tournament`), a calendar date or a clock time. `Move this to Wednesday`, `Move it` and moves about meetings, appointments, shifts or tickets stay ordinary conversation. The filter also accepts ordinal and slash dates such as `jan 14th` and `12/31`. The signed request is unchanged. The website contract forbids extra fields, and the worker still never reads a title out of an answer.
 
-The matching website change merged as website PR #57. It looks up public dates by exact title or GG ID first, selects the only upcoming date, lists several dates in words, matches a whole title that contains a weekday and asks `Which event should I move?` for a pointed request while keeping the new date and hours. Questions use plain dates and 12-hour times. A single-date preview gains one plain-language line. A title with no upcoming public date returns validation feedback. An event that already started today gets a clear refusal. Tonight’s event had started before both requests, so the correct production answer for both is that refusal.
+The matching website change merged as website PR #57. It looks up public dates by exact title or GG ID first, selects the only upcoming date, lists several dates in words, matches a whole title that contains a weekday and asks `Which event should I move?` for a pointed request while keeping the new date and hours. Questions use plain dates and 12-hour times. A single-date preview gains one plain-language line. A title with no upcoming public date returns validation feedback. An event that already started today got a clear refusal in that release. The follow-up above replaced that rule.
 
 The owner asked to commit and deploy everything. The website went first: PR #57 passed its preview build and merged as `35d1cbb`, and the production deployment succeeded at 02:08 UTC on 2026-12-27. The home and events pages returned 200 and the unsigned assistant route returned 401. Railway then deployed committed tree `ca63c93` to the single GG Staff worker from a clean archive. The build succeeded, commands synchronized at 02:09:32 UTC, the worker logged one lease retry at 02:09:38 and nothing after, and the previous deployment was removed. Dashboard readiness returned 200. The dashboard and community deployments did not change. The worker branch is committed locally and not pushed.
 

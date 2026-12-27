@@ -110,6 +110,9 @@ Updated 2026-12-26. Unchecked requirements are unfinished work. The verified fir
 - [x] Reproduce the two failed live move requests from 2026-12-26. Forward pointed moves such as “move that event to Jan 14 from 8 to 9:30 pm” and prepare the matching website dialog locally: one upcoming date is selected, questions use plain dates and a pointed request asks for the title.
 - [x] Release the website change (PR #57, `35d1cbb`) and then the staff worker (`ca63c93`) with owner approval. Both deployments succeeded and dashboard readiness returned 200.
 - [ ] Verify a read, the two reported messages and a cancelled preview in the staff channel, and confirm the worker heartbeat from the dashboard.
+- [x] Follow up on 2026-12-26: fully specified moves still failed on the live calendar. Website PR #58 lets staff move events with no assigned space, today’s started date and dates with WhoComing signups (owner decision), and reads old counts during a new review.
+- [ ] Assign spaces to the older public events in GG Admin. A move of an event with no space is blocked by any overlapping event.
+- [ ] Decide whether events that run past midnight should be movable from Discord. Today they return an explanation.
 - [ ] Decide whether a move may resolve “that event” from the reader’s previous answer. It needs a documented contract change on the website. Today the assistant asks for the title.
 - [ ] Replace the downstream reply bridge when OMOBot supplies verified reply targets and source card button removal.
 - [ ] Exercise the signed route in a dedicated staging guild with staging data and independent credentials. Verify writer roles and reader denial, public recurrence across a Detroit clock change, role removal, stale edits, double clicks, lost responses and private booking isolation across listings, metadata, RSVP and ICS. Measure additional storage traffic and confirm channel logging exclusions.
