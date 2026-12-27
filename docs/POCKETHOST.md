@@ -1,8 +1,12 @@
 # PocketHost deployment guide
 
-Last checked: 2026-10-06. Locally tested PocketBase version: **0.40.4**. Current clients require storage capabilities **trafficProtocol: 1**, **secretsProtocol: 1**, and **messageCacheProtocol: 1** alongside storage protocol **1**.
+Checked 2026-12-15. The local installer pins **0.40.4**. The storage integration tests also passed on **0.40.6**. Current clients require storage capabilities **trafficProtocol: 1**, **secretsProtocol: 1**, and **messageCacheProtocol: 1** alongside storage protocol **1**.
 
-PocketHost documents SFTP access to `pb_hooks` and `pb_migrations` and Secrets exposed in the PocketBase runtime. These capabilities support this adapter on a normal hosted instance without a custom binary. Account-specific deployment has not been performed.
+## GG Staff managed instance
+
+The staff instance uses PocketHost's `0.40.*` release line, [Admin Sync](https://pockethost.io/docs/admin-sync) and the [PocketHost CLI](https://pockethost.io/docs/cli). On this host, assigning `installerFunc` in `000_omo_headless.pb.js` prevented startup. For this instance only, prepare a clean upload directory with the four migrations and the four runtime files `omo.pb.js`, `installation.js`, `operations.js` and `message-cache.js` from `pnpm pocketbase:bundle`. Preserve the original folder names. Leave the installer hook in the self-hosted bundle.
+
+Use a deployment login scoped to the staff instance. Check the destination and the eight files with `pockethost deploy <staff-origin> --dry-run --no-node-modules` from that directory. Review remote changes before deploying with `--restart`. Verify all four protocol flags, HTTP 401 without the storage key and HTTP 403 with a mismatched test guild. This procedure passed on the dedicated staff database. Keep the community deployment separate.
 
 Primary sources: [PocketHost SFTP](https://pockethost.io/docs/ftp), [Secrets](https://pockethost.io/docs/secrets), [phio CLI](https://pockethost.io/docs/phio), [PocketBase transactional migrations](https://pocketbase.io/docs/js-migrations/).
 
@@ -24,7 +28,7 @@ PocketHost stores data; the Discord Gateway connection and Fastify dashboard run
    - `OMO_STORAGE_KEY`: the storage key (64 hex characters).
    - `OMO_GUILD_ID`: the exact Discord guild snowflake.
 4. Run `pnpm pocketbase:bundle`. It creates `dist/pockethost/pb_hooks`, `dist/pockethost/pb_migrations`, and a checksum manifest.
-5. Upload the **contents** of those two directories into the instance's corresponding directories via SFTP or phio. Keep the layout flat: `pb_hooks/000_omo_headless.pb.js`, `pb_hooks/omo.pb.js`, `pb_hooks/operations.js`, `pb_hooks/message-cache.js`, `pb_hooks/installation.js`, `pb_migrations/1790265600_omo_storage.js`, `pb_migrations/1790265601_instance_binding.js`, `pb_migrations/1790265602_module_resources.js`, and `pb_migrations/1790851200_module_secrets.js`. Do not upload `.env`, `.local`, `node_modules`, or any local `pb_data`.
+5. For GG Staff, follow the [managed instance procedure](#gg-staff-managed-instance) above. On other hosts, verify compatibility with the installer hook before uploading the bundle. Keep the files flat in `pb_hooks` and `pb_migrations`. Do not upload `.env`, `.local`, `node_modules`, or any local `pb_data`.
 6. Restart the instance using PocketHost controls so committed migrations execute. Their initial rollback intentionally refuses automatic table deletion; restore a verified backup for a destructive rollback.
 
 PocketHost's documented SFTP settings are host `ftp.pockethost.io`, port `2222`, username your account email, and an Ed25519 key registered under Account → Keys. Scope the key to the target instance. The service provides SFTP, not a remote shell. Use the current PocketHost docs for connection details and key verification.
@@ -66,9 +70,9 @@ These commands are deployment instructions, not evidence that an image or your h
 - Use PocketHost's supported backup mechanism and download/retain protected copies separately. Test a restore into a fresh instance, run cleanup, inspect representative event/settings/queue rows, and start only one worker. Do not blindly replay old delivered queues.
 - Checkpoint/migration imports between PostgreSQL and PocketBase are not implemented. Keep a deployment on its selected provider until an explicit export/import tool is tested.
 
-## Not yet verified on your account
+## Remaining hosted checks
 
-Instance version selection, Secrets propagation, SFTP upload/restart, latency/rate limits under realistic bursts, backup restoration, real Discord login/delivery, and sustained production observation remain deployment checks. The local test suite establishes backend semantics, not PocketHost account configuration or Discord permissions.
+The staff rollout verified version selection, secret propagation, CLI deployment and the storage access checks. The owner confirmed dashboard sign-in. The separate SFTP installer, backup restoration, message delivery and sustained performance under load still need verification.
 
 ## Request budget and operational limits
 

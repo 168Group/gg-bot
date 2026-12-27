@@ -162,16 +162,45 @@ describe('conversations on staff cards', () => {
     for (const content of [staffRequest, 'Could you host a Smash tournament?', 'Can we set up PC and PJs every other week?',
       'Please add a Wednesday event', 'Plan a session', 'Schedule a private booking', 'Move Smash to tomorrow',
       'Move Smash on March 5 to March 6 from 7 to 10 pm', 'Can we reschedule Smash to next Wednesday?',
-      'Move ' + ggId, 'Reschedule Smash', 'Move Smash']) {
+      'Move ' + ggId, 'Reschedule Smash', 'Move Smash', 'Move anime movie night to 12/31/2026 @ 7pm - 9pm',
+      'Can you move that event to jan 14th from 8pm to 9:30pm', 'Move it to 12/31/2026 @ 7pm - 9pm',
+      'Please reschedule this tournament', 'Could we move that to January 14th?', 'Create Smash on jan 14th']) {
       expect(staffIntent(content), content).toEqual({ kind: 'draft', text: content, replaceCommand: false });
       await f.send({ content, roleIds: [] });
     }
     expect(f.sent()).toHaveLength(reads.length);
     for (const text of ['Yes', 'No description', 'Wednesday at 7 pm', 'Let’s create an event', 'Can we add a ticket for Wednesday?',
       'Move the channel to Friday', 'When’s my shift?', 'What do we have to do next Wednesday?', 'Please set up a role for an event',
-      'Could you set up the printer tomorrow?', 'Please move this to Wednesday', 'Reschedule my appointment']) {
+      'Could you set up the printer tomorrow?', 'Please move this to Wednesday', 'Reschedule my appointment',
+      'Move that to the back room', 'Move it', 'Move this to tomorrow', 'Can you move that meeting to 3pm?',
+      'Move me to jan 14th', 'Move that ticket to 12/31']) {
       expect(staffIntent(text), text).toBeNull();
     }
+  });
+
+  it('answers a move that points at “that event” with the website’s question, for its writer only', async () => {
+    const f = await fixture(), content = 'Can you move that event to jan 14th from 8pm to 9:30pm';
+    const text = 'Moving to Thursday, Jan 14, 2027 · 8 PM to 9:30 PM\nWhich event should I move? Reply with its exact title or GG event ID.';
+    await f.send({ content, roleIds: [], id: '444444444444444445' });
+    expect(f.reply).toHaveBeenCalledWith('Only Event Managers can create or move events. You can still ask me what’s on the public calendar.');
+    expect(f.fetcher).not.toHaveBeenCalled();
+    f.response(preview({ kind: 'clarification', canConfirm: false, text }));
+    await f.send({ content });
+    expect(f.sent()).toEqual([{ op: 'message', ...source, requestId: '444444444444444444', text: content }]);
+    const [card] = f.replyCard.mock.calls[0]!;
+    expect(card.content).toBe(text);
+    expect(card.buttons.map(b => b.label)).toEqual(['Answer', 'Cancel']);
+    const other = f.event('answer:' + actionId, { userId: writer });
+    await f.handle(other);
+    expect(other.notice).toHaveBeenCalledWith('Only the Event Manager who started this draft can change it.');
+    expect(other.showModal).not.toHaveBeenCalled();
+    const open = f.event('answer:' + actionId);
+    await f.handle(open);
+    f.response(preview({ actionId: nextId }));
+    const answer = f.event(open.showModal.mock.calls[0]![0].id, { kind: 'modal', value: 'Anime Movie Night' });
+    await f.handle(answer);
+    expect(f.sent()[1]).toEqual({ op: 'message', ...source, requestId: answer.id, actionId, text: 'Anime Movie Night' });
+    expect(answer.update).toHaveBeenCalledWith(expect.objectContaining({ content: preview().text }));
   });
 
   it('passes yes only as an answer, keeps a correctable card open and invalidates it on expiry', async () => {

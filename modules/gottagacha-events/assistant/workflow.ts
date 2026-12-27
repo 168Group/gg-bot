@@ -39,7 +39,7 @@ function staffHelp(writer: boolean, shortcuts: boolean) {
     'Use **Reply** on a result to ask “What about Tuesdays?”'
   ];
   if (writer) reads.push('', '**Planning an event?**',
-    'Try “Set up a PC and PJs event every other Wednesday” or “Move Smash from March 5 to March 6.”',
+    'Try “Set up a PC and PJs event every other Wednesday” or “Move Smash to March 6 from 7 to 10 pm.”',
     'I’ll ask for anything missing. Reply to my latest question or use **Answer**. Check the preview and click **Confirm** to save.');
   return [...reads, '', 'Need event IDs or exact dates? Try `events: shortcuts`.'].join('\n');
 }

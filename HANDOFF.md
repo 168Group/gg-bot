@@ -1,8 +1,84 @@
 # Implementation handoff
 
-Updated 2026-12-15. This repository is **gg-bot**, GottaGacha’s downstream Discord bot powered by the reusable OMOBot framework from OMOWorlds. The mascot is **Juunni**, and the current deployment display name is **Juunnii**. The inherited framework is Apache 2.0 licensed. One deployment serves one configured guild. README is the public entry point; ROADMAP records unfinished work.
+Updated 2026-12-26. This repository is **gg-bot**, GottaGacha’s downstream Discord bot powered by the reusable OMOBot framework from OMOWorlds. The mascot is **Juunni**, and the current deployment display name is **Juunnii**. The inherited framework is Apache 2.0 licensed. One deployment serves one configured guild. README is the public entry point. ROADMAP records unfinished work.
 
-## Staff event assistant (2026-12-15, local fixtures only)
+## Staff move requests (2026-12-26, local only, not deployed)
+
+Two Event Managers tried to move tonight’s public event in the live staff channel. `Can you move that event to jan 14th from 8pm to 9:30pm` got no reply. `Move anime movie night to 12/31/2026 @ 7pm - 9pm` got a card reading `anime movie night · → 2026-12-31 · 19:00–21:00` and `Which original date do you want to move?`. The second manager’s card correctly refused the first manager’s **Answer** click. That owner-only rule is unchanged.
+
+Both causes were reproduced from source. The worker’s intent filter dropped every move starting with it, this or that, so the first request never reached the website. The website’s move dialog only looked up an event after it had an original date, and it printed its state in ISO dates and 24-hour times.
+
+The worker now forwards a pointed move when it names an event word (`that event`, `this tournament`), a calendar date or a clock time. `Move this to Wednesday`, `Move it` and moves about meetings, appointments, shifts or tickets stay ordinary conversation. The filter also accepts ordinal and slash dates such as `jan 14th` and `12/31`. The signed request is unchanged. The website contract forbids extra fields, and the worker still never reads a title out of an answer.
+
+The matching website change is on local branch `fix/discord-move-clarity` in a separate worktree of the website repository, uncommitted. It looks up public dates by exact title or GG ID first, selects the only upcoming date, lists several dates in words, matches a whole title that contains a weekday and asks `Which event should I move?` for a pointed request while keeping the new date and hours. Questions use plain dates and 12-hour times. A single-date preview gains one plain-language line. A title with no upcoming public date returns validation feedback. An event that already started today gets a clear refusal. Tonight’s event had started before both requests, so the correct production answer for both is that refusal.
+
+Release the website first. The worker change only makes sense with it: an older website would answer a pointed move with `that event · → 2027-01-14 · 20:00–21:30`. Neither service was deployed, pushed or committed. No live message, credential or calendar write was used.
+
+Baseline `pnpm check` passed typecheck, lint, 270 unit tests, 107 integration tests and build. The website baseline passed 72 assistant tests on a local throwaway PostgreSQL. After the change the website passed typecheck, lint on the assistant folders and 229 tests across its assistant, concierge and WhoComing suites, including two new database cases for the reported messages. The final worker `pnpm check` passed typecheck, lint, 271 unit tests, 107 integration tests and build. A human Discord round trip is still unverified.
+
+## GG Staff storage incident (2026-12-17, service restored)
+
+The owner approved deploying the recovery patch. Railway deployed the committed tree at `14d3c0b` to the single GG Staff worker. The focused rerun passed 30 unit tests and one real PocketBase recovery test. Guild command synchronization succeeded. At 22:13:43 and 22:14:13 UTC the worker reported an online Gateway, active forum listener and zero persistence failures. Events stayed enabled and Logging disabled, both applied at revision 2. Dashboard readiness returned HTTP 200. The dashboard and community deployments did not change. No live Discord message or calendar write was used for verification.
+
+The last good heartbeat was at 19:01:49 UTC. PocketHost logged five HTTP 503 lease renewals starting at 19:02:19, a 400 on renewal at 19:02:43 and `InternalError: out of memory` on release. The worker stopped on rejection as required. All ten Railway restarts received generic HTTP 400 on authenticated readiness by 19:03:09. A local hook load failure reproduced that response. Public storage health still returned 200 and the dashboard was live with readiness 503. The key and guild guards worked. All eight deployed files matched the repository byte for byte.
+
+After the owner-approved staff storage restart, authenticated readiness returned all four protocol flags and dashboard readiness returned 200. Railway refused a plain restart after retry exhaustion. The memory allocation source is still unknown. Check PocketHost logs and memory with the provider if it recurs. Preserve evidence before any separately approved recovery. Never put a provider admin credential in the worker.
+
+The staff startup change waits through generic HTTP 400 on the fixed readiness read, including the observed failure. This exception excludes rejected writes, invalid input and authentication failures. With a validated forum binding on PocketHost, eligible failures use the existing 15-minute backoff then five-minute retries for up to 24 more hours. Lock contention retains the original limit. Discord login still requires a fresh lease. Check heartbeat age even when Railway reports success. Waiting cannot repair host memory exhaustion.
+
+Local `pnpm check` passed typecheck, lint, 270 unit tests, 107 integration tests and production build. The host temporary directory quota required a separate test directory and PostgreSQL socket location. A real local PocketBase fixture reproduced the generic 400 with public health still available, restored the hook, restarted storage and acquired a new lease. Simulated tests include sustained rate limits, contention, rejection, mixed 503/400 responses and non-staff startup.
+
+## Conversational public schedule (2026-12-17, active)
+
+The owner approved the matching website and GG Staff release. The website team verified its isolated production update first, including public calendar availability, 852 website tests and 72 focused staff tests on the release. Seven unrelated website lint errors remain. Railway deployed only the single staff worker. Command sync passed and the Discord Gateway and forum listener came online after one startup retry. Assistant revision 2 remained applied with logging off. No dashboard, community, credentials or permissions changed.
+
+Worker commit `8525e13` recognizes questions about a specific game, event time, weekday or repeating schedule, with or without a question mark. The [staff guide](modules/gottagacha-events/README.md#ask-and-review) includes examples. The website checks public dates and supplies Discord Markdown. Ordinary answers omit internal IDs and the full search window. Use `find event: Smash` for literal title matches with IDs. Fuzzy matching never selects an event for a move. The regular help reply stays short and `events: shortcuts` holds the command reference.
+
+The SDK’s buttonless card response supplies a trusted sent message ID. For ten minutes the original reader can reply to that result with a narrower day, a frequency question or a title correction. The worker retains only a bounded set of sent IDs, reader IDs and optional search topics in memory. It never mines an answer or private draft for the topic. The follow-up is another public read with a fresh Discord message ID and no action ID. Public results have no controls. Ignored references include forwarded, unverified, expired and other-reader replies.
+
+Baseline checks passed with 248 unit and 106 integration tests. The updated `pnpm check` passed typecheck, lint, 258 unit tests, 106 integration tests and production build. Local cross-project fixtures exercised 46 public queries, six proposals and a ten-message conversation, including the four reported questions, an overnight end, a spelling variant, a title correction and a Monday series. No live messages, customer interactions or calendar writes were used for verification.
+
+## GG Staff conversational scheduling (2026-12-17, initial activation)
+
+The owner authorized activation. Railway deployed local commit `12f32eb` to the single GG Staff worker after the matching website release. The staff dashboard and community deployment did not change. Events revision 2 is enabled and applied for one staff text channel and one Event Manager role. Community browsing stays disconnected on this worker. Logging is disabled and revision 2 explicitly excludes both the assistant and the request forum. Discord permissions did not change. At verification only two human members could see the assistant, both writers. Access depends on role overrides. Check effective visibility again when onboarding staff or adding bots.
+
+The [staff guide](modules/gottagacha-events/README.md#ask-and-review) covers conversational questions, missing details, grouped dates and moves. Use Discord Reply on the newest question or preview, or Answer and Edit. Each direct reply uses fresh membership and its own Discord ID with the preceding action ID. Replies and component submits share a lock. No text answer publishes. Only the original writer can click a current Confirm button. The website runs the model, validates permissions and owns all calendar changes.
+
+OMOBot still lacks trusted reply targets and a way to clear controls from the message handler. The small downstream adapter checks the reference type, server, channel and connected bot author. The module accepts only its own active card IDs. Replace the adapter when equivalent upstream support is available.
+
+`pnpm check` passed typecheck, lint, 248 unit tests, 106 integrations and build. PostgreSQL and PocketBase fixtures cover native replies without a message cache, role loss, stale submissions and exact controls. Both parsers agreed on 14 schedule questions and six proposals. The website team verified its production provider, scheduling indexes and release, with 823 tests including 43 focused staff cases. After one startup retry, two successive online heartbeats showed the Gateway and ticket listener ready, no persistence failures and matching module revisions. No live message, customer contact or event publication was used for verification. A human Discord round trip and isolated staging publication remain unverified.
+
+## GG Staff request forum (2026-12-16)
+
+Railway deployed `ebfa094` to the single GG Staff worker. The dashboard stayed on `dc15424`. The [forum listener](modules/gottagacha-events/README.md#staff-forum-notifications) uses the existing Gateway connection and a worker-only binding. OMOBot has no generic forum subscription yet. Keep the integration in the GG module until an upstream replacement covers the same fixtures.
+
+Human posts, native replies and selected reaction additions or removals wake the website. The bot sends only the operation and three routing IDs. The website checks permissions, processes decisions, manages threads and sends replies and email. Its one-minute poll continues independently. All staff server members may view this forum. Keep it and its threads out of commands and logging. Scheduling and Logging remained disabled.
+
+`pnpm check` passed typecheck, lint, 234 unit tests, 102 integration tests and the production build. The 18 new fixtures cover cold caches, filtering, overlapping activity, shutdown, signatures and retries. After one startup retry, the worker reported an online Gateway with `requestWake: true` and zero persistence failures. The signed check with the worker credentials and the unmapped fixture returned HTTP 200 with `ok: true`. No live ticket or email was used for testing. The owner subsequently reported that the live ticket flow worked well.
+
+The ticket decision is for planning only. Offline checks of the original website intake reproduced two issues. A three-date request kept only the first date, and a request to move April 16 to April 17 kept April 16 with the new time. In local retests the revised website kept all dates, distinguished alternatives, proposed moving the specified date alone and flagged ambiguous time edits for review. The website team owns intake and follow-up corrections. Reconcile all dates and alternatives with the host before scheduling.
+
+## Multi-date scheduling (2026-12-17, earlier fixture checks)
+
+The [staff guide](modules/gottagacha-events/README.md#ask-and-review) covers public title and range queries, grouped dates, individual moves and whole-series shifts. The local `events: help` reply depends on the caller's role. The bot sends each proposal in a single signed message, shows the complete website review and asks for a full replacement in the form for structured date or move commands. It retains no calendar data between questions. No extra SDK feature, credential, intent, permission or ticket handler is needed.
+
+For tournaments that may need exceptions, use `create dates:` with a list or a weekly or biweekly rule. The website expands the group to independent events. Older repeating events can use a shared calendar record. Its individual occurrences cannot be moved safely. The website resolves a public event title and the original date or asks for the GG ID. A series move changes every selected date and sets the same hours on each. Calendar safety, membership of a group, stale dates and registration checks belong to the website.
+
+Offline compatibility checks used both repositories' parsers with 12 public queries and eight synthetic signed proposals. The March 5 through May 28, 2027 group expanded to 13 weekly dates or seven every-other-week dates across Detroit's clock change. The range and group size limits were also checked. Baseline `pnpm check` passed with 234 unit and 102 integration tests. After one interrupted run the final suite passed typecheck, lint, 243 unit tests, 104 integration tests and build. Fixtures covered the Discord routing and replacement modal on both local storage providers. The assistant stayed off during these initial tests.
+
+The website team reported 809 local tests and 14 desktop/mobile checks passing, with TypeScript, focused lint and build green. Full website lint has seven unrelated errors. Their fixtures verified a single group member moving with both siblings unchanged, retained registration identity, stale group protection and refusal on role loss, roster or space conflicts. The website team verified the rescheduling migration for the subsequent release. Check GG Admin after any approved move for registration sync. The website uses cached roster counts, so a concurrent external signup is still possible.
+
+## GG Staff deployment (2026-12-15)
+
+The dedicated staff worker and dashboard were originally deployed from `dc15424` by Railway CLI. This upload has no GitHub auto-deploy. The two services use the repository's start, pre-deploy and restart settings. Keep the worker at one replica. The staff application, guild, credentials and PocketHost instance are independent of the community deployment.
+
+The [staff PocketHost procedure](docs/POCKETHOST.md#gg-staff-managed-instance) records the managed host's installer-hook incompatibility. The storage checks returned 200 for the staff binding, 401 without a key and 403 for a different synthetic guild. On PocketBase 0.40.6 all 97 integration tests outside the local installer passed. Two local provisioning tests rejected that binary because the installer pins 0.40.4. All five setup tests passed on the pinned version.
+
+Preserve Git file permissions in source uploads so the container's non-root runtime can read the package files. One pre-deploy storage check timed out before a successful retry. The dashboard and readiness endpoint returned 200. Its sign-in request redirected to the staff app. Command synchronization matched the guild, and the worker reported an online Discord Gateway heartbeat. Events and Logging remained disabled. Check current health before relying on this snapshot.
+
+The owner registered the Discord callback and confirmed dashboard sign-in. The live login request used the expected staff application and exact callback. A signed-out request to `/api/me` returned 401. The later scheduling release is documented above. No event was published.
+
+## Staff event assistant (2026-12-15, fixture verification)
 
 Events 0.6.0 adds a separate, default-off assistant for one staff text channel in the deployment guild. Settings version 3 preserves existing sources and fixture channels. Only owners can opt in and set writer roles. Keep the channel private and excluded from message logging. Community commands, mention browsing, the hourly feed and its credential stay separate. No hook, database schema, intent or command synchronization change is needed. See [setup, limits and staging checks](modules/gottagacha-events/README.md).
 
@@ -12,7 +88,7 @@ Integrated [OMOBot PR #10](https://github.com/OMOWorlds/omo-bot/pull/10) at `0a5
 
 Baseline on gg-bot `6abd841` passed typecheck, lint, 156 unit tests, 98 integration tests and the production build. The integrated branch passed `pnpm check` with 216 unit tests, 102 integration tests and a production build. All 26 desktop and mobile checks passed with `pnpm test:e2e`. One earlier run saw a completed setup job with a local profile still reporting unready. The setup suite passed in isolation and on the final full run.
 
-PostgreSQL and PocketBase fixtures exercise the real message and component routers with synthetic Discord and website inputs. They cover encrypted credentials, replay across restart, disabled credentials, clarification, a modal answer, exact revised text, role removal, stale controls, concurrent confirmation, private receipts and suppressed mentions. No live website or Discord calls, deployment or event publication occurred. The remaining checks require an isolated staging website and bot. Keep production disabled until separately approved.
+PostgreSQL and PocketBase fixtures exercise the real message and component routers with synthetic Discord and website inputs. They cover encrypted credentials, replay across restart, disabled credentials, clarification, a modal answer, exact revised text, role removal, stale controls, concurrent confirmation, private receipts and suppressed mentions. The fixture runs made no live website or Discord calls. The remaining assistant checks require isolated staging data and independent credentials. Keep event handling disabled until separately approved.
 
 ## Worker lease renewal resilience (2026-10-19, pending review and rollout)
 

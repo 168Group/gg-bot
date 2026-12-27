@@ -143,12 +143,14 @@ Why each non-obvious value is what it is:
 
 ### PocketHost instead of the pocketbase service
 
-Skip the pocketbase service and run only web and bot on Railway. The instance must carry this repository's hook and migration bundle; a plain PocketHost instance has neither, and every storage call then fails with `PocketBase storage access failed`. No superuser is involved: the bundle adds a custom route that the storage key authenticates.
+**GG Staff** uses the [managed PocketHost procedure](POCKETHOST.md#gg-staff-managed-instance). Use its eight-file upload on that instance. The local installer hook in the full bundle prevents startup there. Keep the staff and community guild bindings, storage keys and Discord credentials separate.
 
-1. In PocketHost, create a dedicated instance and pin its PocketBase version to `0.40.4`, the version the repository's contract tests run against.
-2. Under **Account → Keys**, register an Ed25519 public key scoped to that instance.
+Run only web and bot on Railway. The PocketHost instance needs this repository's storage routes and migrations. The runtime authenticates with the storage key. A plain instance will return `PocketBase storage access failed`.
+
+1. Create a dedicated instance. GG Staff uses the hosted `0.40.*` line. Verify the storage contract against the selected version.
+2. Authorize file deployment for that instance only. For SFTP, register an Ed25519 public key under **Account → Keys**.
 3. Locally, run `pnpm install --frozen-lockfile` and `pnpm pocketbase:bundle`. The bundle lands in `dist/pockethost/pb_hooks` and `dist/pockethost/pb_migrations`.
-4. Connect over SFTP to `ftp.pockethost.io`, port `2222`, username your PocketHost account email, with that key. Open the folder named after the instance and upload all hook and migration files listed in the generated bundle manifest into the matching `pb_hooks` and `pb_migrations` directories, keeping the layout flat. `sftp -P 2222 -i ~/.ssh/<key> <account email>@ftp.pockethost.io` works from a terminal.
+4. Stage the files appropriate for the target host using the [PocketHost guide](POCKETHOST.md#gg-staff-managed-instance). Keep the layout flat inside `pb_hooks` and `pb_migrations`. For SFTP installations, use the instance folder and the provider's current connection settings.
 5. In the instance's **Secrets**, add `OMO_STORAGE_KEY` (the storage key) and `OMO_GUILD_ID` (the server ID).
 6. Restart the instance from the PocketHost dashboard so the migrations apply and the hooks load.
 7. Set `POCKETBASE_URL` on web and bot to the instance's `https://` origin, preferably its permanent UUID hostname, and `POCKETBASE_SERVICE_KEY` to the storage key. Every other variable is unchanged.
